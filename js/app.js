@@ -245,7 +245,7 @@ function renderGameChips() {
     settings.game = g;
     store.setSettings(settings);
     renderGameChips();
-    auto.lastName = ''; auto.doneSig = null;
+    auto.lastName = ''; auto.doneSig = null; auto.rejected.clear();
     if ($('#q').value.trim()) runSearch($('#q').value);
   });
 }
@@ -433,14 +433,16 @@ async function identifyByImage(canvas) {
     if (!list.length || list[0].score < min) return false;
     const gap = other ? list[0].score - other.score : 1;
     // Con un parecido casi perfecto basta menos distancia a la siguiente.
-    return gap >= 0.1 || (list[0].score >= 0.9 && gap >= 0.05);
+    return gap >= 0.06 || (list[0].score >= 0.9 && gap >= 0.04);
   };
-  // Umbrales medidos con capturas reales: los aciertos pasan de 0,85 y los
-  // falsos parecidos se quedan en 0,5–0,65. Ante la duda, se lee el nombre.
+  // Como la carta se confirma antes de añadirla, se propone con menos certeza
+  // que si se añadiera sola. Si se descarta, se pasa a leer el nombre.
   const withImg = cands.filter(c => c.img);
-  let scored = withImg.length ? await matchCards(canvas, withImg, [withImg[0].rect]).catch(() => []) : [];
-  if (!clear(scored, 0.72)) {
-    scored = cands.map(c => ({ card: c, score: c.coarse, rect: c.rect }));
+  const rough = cands.map(c => ({ card: c, score: c.coarse, rect: c.rect }));
+  const sure = cands[0].img && rough[0].score >= 0.88 && clear(rough, 0.88) && (!rough[1] || rough[0].score - rough[1].score >= 0.1);
+  let scored = sure ? rough : withImg.length ? await matchCards(canvas, withImg, [withImg[0].rect]).catch(() => []) : [];
+  if (!clear(scored, 0.66)) {
+    scored = rough;
     if (scored[0].card.g !== 'y' || !clear(scored, 0.85)) return null;
   }
   const top = scored[0];
@@ -455,8 +457,14 @@ async function identifyByImage(canvas) {
     if (byNum) pick = byNum;
     exact = !!byNum;
   }
-  const card = await fullCard(pick.card);
-  return card ? { card, exact, rect: pick.rect } : null;
+  // Se propone ya con lo que guarda el índice (nombre e imagen); la expansión y
+  // el precio se piden a la vez y se rellenan al llegar.
+  const q = pick.card;
+  const quick = {
+    g: q.g, id: q.id, lang: q.g === 'p' ? settings.pkLang : 'en', name: q.name, alt: '', set: '', num: q.num || '',
+    img: q.img, imgLarge: '', eur: null, usd: null, url: '',
+  };
+  return { card: quick, exact, rect: pick.rect, full: fullCard(q).catch(() => null) };
 }
 
 async function identify(r, found, canvas) {
@@ -504,7 +512,7 @@ const session = []; // cartas añadidas en esta sesión de escaneo: { key, card,
 // pending: nombre dudoso a la espera de una segunda lectura. doneSig: huella de
 // la escena ya resuelta (no se vuelve a leer hasta doneUntil). hitSig: huella
 // cuando se añadió la última carta.
-const auto = { running: false, pending: '', lastName: '', lastKey: '', gap: 0, prevSig: null, doneSig: null, doneUntil: 0, hitSig: null, still: 0, lastRead: 0 };
+const auto = { confirm: null, rejected: new Set(), running: false, pending: '', lastName: '', lastKey: '', gap: 0, prevSig: null, doneSig: null, doneUntil: 0, hitSig: null, still: 0, lastRead: 0 };
 let manualBusy = false;
 let audio = null;
 let wakeLock = null;
@@ -578,7 +586,7 @@ function flyToCollection(card) {
 
 function showLive(hit) {
   const el = $('#live');
-  if (!hit) { el.hidden = true; return; }
+  if (!hit) { el.hidden = true; auto.confirm = null; return; }
   const c = hit.card;
   const sub = [GAMES[c.g], c.set, c.num && '#' + c.num].filter(Boolean).join(' · ');
   el.replaceChildren(
@@ -587,7 +595,85 @@ function showLive(hit) {
       h('strong', { text: c.name }),
       h('span', { text: sub + (hit.exact ? '' : ' · edición sin confirmar') })),
     h('span', { class: 'live-price', text: priceText(c) || '—' }));
+  el.classList.remove('confirm', 'yes', 'no');
   el.hidden = true; void el.offsetWidth; el.hidden = false; // repite la animación de entrada
+}
+
+// Carta reconocida: se pregunta antes de añadirla. Se contesta con los botones
+// o deslizando la ficha: a la derecha sí, a la izquierda no.
+function propose(hit) {
+  const el = $('#live');
+  const c = hit.card;
+  const subOf = k => [GAMES[k.g], k.set, k.num && '#' + k.num].filter(Boolean).join(' · ') + (hit.exact ? '' : ' · edición sin confirmar');
+  const sub = subOf(c);
+  auto.confirm = hit;
+  const answer = async yes => {
+    if (auto.confirm !== hit) return;
+    auto.confirm = null;
+    el.classList.remove('confirm', 'yes', 'no');
+    el.style.transform = '';
+    el.style.opacity = '';
+    el.hidden = true;
+    if (yes) {
+      // La cámara queda libre ya; la carta se guarda en cuanto llega su ficha.
+      const full = hit.full ? await hit.full : null;
+      addScanned(full ? { ...hit, card: full } : hit);
+      return;
+    }
+    auto.rejected.add(keyOf(c));
+    auto.lastKey = ''; auto.lastName = ''; auto.pending = ''; auto.doneSig = null;
+    showLive(null); showLock(null); setGuide('');
+    scanStatus('Descartada. Pasa la siguiente carta.');
+  };
+  el.replaceChildren(
+    h('p', { class: 'confirm-q', text: '¿Añadir a la colección?' }),
+    c.img ? h('img', { src: c.img, alt: '', draggable: false }) : h('div', { class: 'noimg' }),
+    h('div', { class: 'live-text' },
+      h('strong', { text: c.name }),
+      h('span', { class: 'confirm-sub', text: sub })),
+    h('span', { class: 'live-price', text: priceText(c) || (hit.full ? '…' : '—') }),
+    h('div', { class: 'confirm-btns' },
+      h('button', { type: 'button', class: 'btn no', text: '← No', onclick: () => answer(false) }),
+      h('button', { type: 'button', class: 'btn yes', text: 'Sí →', onclick: () => answer(true) })));
+  el.classList.add('confirm');
+  el.hidden = true; void el.offsetWidth; el.hidden = false;
+  if (hit.full) {
+    hit.full.then(fc => {
+      if (auto.confirm !== hit) return;
+      $('.live-price', el).textContent = (fc && priceText(fc)) || '—';
+      if (fc) { $('.confirm-sub', el).textContent = subOf(fc); $('strong', el).textContent = fc.name; }
+    });
+  }
+
+  let startX = null;
+  let dx = 0;
+  el.onpointerdown = e => {
+    if (auto.confirm !== hit || e.target.closest('button')) return;
+    startX = e.clientX; dx = 0;
+    el.setPointerCapture(e.pointerId);
+    el.style.transition = 'none';
+  };
+  el.onpointermove = e => {
+    if (startX == null) return;
+    dx = e.clientX - startX;
+    el.style.transform = 'translateX(' + dx + 'px) rotate(' + dx / 25 + 'deg)';
+    el.classList.toggle('yes', dx > 30);
+    el.classList.toggle('no', dx < -30);
+  };
+  el.onpointerup = el.onpointercancel = () => {
+    if (startX == null) return;
+    startX = null;
+    el.style.transition = '';
+    if (Math.abs(dx) > 80) {
+      const yes = dx > 0;
+      el.style.transform = 'translateX(' + (yes ? 120 : -120) + '%) rotate(' + (yes ? 12 : -12) + 'deg)';
+      el.style.opacity = '0';
+      setTimeout(() => answer(yes), 160);
+    } else {
+      el.style.transform = '';
+      el.classList.remove('yes', 'no');
+    }
+  };
 }
 
 function renderSession(fresh) {
@@ -632,7 +718,8 @@ function addScanned(hit) {
   session.unshift({ key: itemKey(hit.card), card: hit.card, exact: hit.exact });
   renderSession(true);
   updateCount();
-  showLive(hit);
+  showLive(null);
+  showLock(null);
   setGuide('hit');
   flyToCollection(hit.card);
   chime();
@@ -650,7 +737,7 @@ async function autoTick(sig) {
   if (indexReady(indexGames())) {
     const byImage = await identifyByImage(canvas).catch(() => null);
     if (!scanner.active || !settings.auto) return;
-    if (byImage) {
+    if (byImage && !auto.rejected.has(keyOf(byImage.card))) {
       auto.gap = 0; auto.pending = '';
       auto.lastName = norm(byImage.card.name);
       auto.hitSig = sig;
@@ -667,7 +754,7 @@ async function autoTick(sig) {
     // Sin texto = han retirado la carta: la siguiente puede ser otra copia de la misma.
     const gone = !auto.hitSig || sigDiff(sig, auto.hitSig) > SAME * 2;
     if (++auto.gap >= (gone ? 1 : 3)) {
-      auto.pending = ''; auto.lastName = ''; auto.lastKey = '';
+      auto.pending = ''; auto.lastName = ''; auto.lastKey = ''; auto.rejected.clear();
       showLive(null); showLock(null); setGuide('');
     }
     settle(sig, 1200);
@@ -683,22 +770,22 @@ async function autoTick(sig) {
   const numInfo = await readNumber(canvas, r.foot);
   const hit = await identify({ ...r, ...numInfo }, found, canvas).catch(() => null);
   if (!scanner.active || !settings.auto) return;
-  if (!hit || !hit.exact) {
+  const usable = hit && !auto.rejected.has(keyOf(hit.card));
+  if (!usable || !hit.exact) {
     if (name !== auto.pending) { auto.pending = name; return; } // se confirma con otra lectura
     auto.lastName = name;
     auto.hitSig = sig;
     settle(sig, 3000);
-    // Sin edición confirmada no se añade a ciegas: se enseñan las candidatas.
+    // Debajo quedan las demás ediciones, por si la propuesta no es la tuya.
     $('#q').value = r.name;
     await runSearch(r.name, numInfo.num, r.lang);
+    if (usable) { accept(hit, canvas, true); return; }
+    showLive(null); showLock(null);
     if ($('#results').children.length) {
       scanStatus('«' + r.name + '»: elige tu edición en la lista de abajo.');
       setGuide('ask');
       setScan('ask');
       chime([440]);
-      $('#results').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    } else {
-      showLock(null);
     }
     return;
   }
@@ -709,15 +796,16 @@ async function autoTick(sig) {
   accept(hit, canvas);
 }
 
-function accept(hit, canvas) {
+function accept(hit, canvas, keepResults) {
   const key = keyOf(hit.card);
   showLock(hit.rect || null, '', 'ok');
   setScan('hit');
-  if (key === auto.lastKey) { scanStatus('Añadida: ' + hit.card.name + '. Pasa la siguiente carta.'); return; }
+  if (key === auto.lastKey) return; // la misma carta sigue bajo la cámara
   auto.lastKey = key;
   showSeen(canvas);
-  $('#results').replaceChildren();
-  addScanned(hit);
+  if (!keepResults) $('#results').replaceChildren();
+  chime([880]);
+  propose(hit);
 }
 
 // Se mira una huella diminuta de la imagen varias veces por segundo y solo se
@@ -727,7 +815,7 @@ async function autoLoop() {
   if (auto.running) return;
   auto.running = true;
   while (scanner.active && settings.auto) {
-    if (sheet.open || manualBusy || document.hidden) { await sleep(300); continue; }
+    if (sheet.open || manualBusy || document.hidden || auto.confirm) { await sleep(200); continue; }
     const sig = scanner.signature();
     if (!sig) { await sleep(150); continue; }
     // Hasta que llegue el índice o el lector de texto no hay con qué reconocer.
@@ -735,9 +823,9 @@ async function autoLoop() {
     auto.still = sigDiff(sig, auto.prevSig) > MOVING ? 0 : auto.still + 1;
     auto.prevSig = sig;
     const now = performance.now();
-    const ready = auto.still >= 2 || now - auto.lastRead > 500;
+    const ready = auto.still >= 1 || now - auto.lastRead > 350;
     const solved = auto.doneSig && now < auto.doneUntil && sigDiff(sig, auto.doneSig) < SAME;
-    if (!ready || solved) { await sleep(90); continue; }
+    if (!ready || solved) { await sleep(60); continue; }
     try {
       await autoTick(sig);
     } catch (e) {

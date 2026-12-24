@@ -158,6 +158,20 @@ body[data-scan="hit"] .guide .c, body[data-scan="ask"] .guide .c { opacity: 0; }
 @keyframes liveIn { from { transform: translateY(12px); opacity: 0; } }
 .live:not([hidden]) ~ .cam-status { display: none; }
 
+/* confirmación: la ficha se desliza a la derecha (sí) o a la izquierda (no) */
+.live.confirm {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 8px 12px;
+  padding: 12px; touch-action: pan-y; cursor: grab; user-select: none; -webkit-user-select: none;
+  border: 2px solid transparent; transition: transform .16s ease-out, opacity .16s ease-out, border-color .1s;
+}
+.live.confirm.yes { border-color: var(--ok); }
+.live.confirm.no { border-color: var(--danger); }
+.confirm-q { grid-column: 1 / -1; margin: 0; font-weight: 600; font-size: .95rem; }
+.confirm-btns { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.confirm-btns .btn { min-height: 44px; border-radius: 999px; }
+.confirm-btns .yes { background: var(--ok); border-color: var(--ok); color: #04210f; }
+.confirm-btns .no { color: var(--danger); }
+
 .fly { position: fixed; z-index: 30; border-radius: 6px; pointer-events: none; object-fit: cover; }
 
 /* mandos sobre la cámara */
