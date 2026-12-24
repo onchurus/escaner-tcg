@@ -1198,3 +1198,28 @@ updateCount();
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 window.addEventListener('hashchange', route);
 route();
+
+/* ---------- aviso de versión nueva ---------- */
+
+// La app instalada no tiene botón de recargar y el navegador guarda la página
+// unos minutos: se pregunta al servidor qué versión hay y se ofrece actualizar.
+let updateSeen = 0;
+async function checkUpdate() {
+  if (performance.now() - updateSeen < 60000 && updateSeen) return;
+  updateSeen = performance.now();
+  try {
+    const html = await (await fetch('./index.html?check=' + Date.now(), { cache: 'no-store' })).text();
+    const m = html.match(/id="ver"[^>]*>v(\d+)</);
+    const mine = Number($('#ver').dataset.v || $('#ver').textContent.replace(/\D/g, ''));
+    if (!m || Number(m[1]) <= mine) return;
+    const el = $('#ver');
+    el.dataset.v = String(mine);
+    el.textContent = 'Actualizar a v' + m[1];
+    el.classList.add('update');
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    el.onclick = () => location.replace(location.pathname + '?u=' + m[1] + location.hash);
+  } catch { /* sin conexión: se intenta la próxima vez */ }
+}
+checkUpdate();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
