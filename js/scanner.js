@@ -122,11 +122,17 @@ async function readLines(engine, canvas) {
   return (res.src || [])
     .filter(l => l.text && l.text.trim() && l.mean >= 0.6)
     .map(l => {
-      const ys = l.box.map(p => p[1]);
-      const xs = l.box.map(p => p[0]);
-      const top = Math.min(...ys);
-      const bottom = Math.max(...ys);
-      return { text: l.text.trim(), conf: l.mean, x: Math.min(...xs), cy: (top + bottom) / 2, h: bottom - top };
+      // Caja: ↖ ↗ ↘ ↙. El alto es la longitud de sus lados cortos, no la altura
+      // que ocupa en pantalla: una línea larga un poco inclinada (el móvil nunca
+      // está del todo recto) ocuparía mucho alto y pasaría por texto grande.
+      const [a, b, c, d] = l.box;
+      const side = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+      return {
+        text: l.text.trim(), conf: l.mean,
+        x: Math.min(a[0], d[0]),
+        cy: (a[1] + b[1] + c[1] + d[1]) / 4,
+        h: (side(a, d) + side(b, c)) / 2,
+      };
     });
 }
 

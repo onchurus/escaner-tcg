@@ -29,7 +29,10 @@
       <label class="btn">Subir foto<input id="fileInput" type="file" accept="image/*" hidden></label>
     </div>
 
-    <p id="scanStatus" class="status" role="status" aria-live="polite"></p>
+    <div class="seen-row">
+      <canvas id="seen" class="seen" hidden aria-label="Lo que ha visto el lector"></canvas>
+      <p id="scanStatus" class="status" role="status" aria-live="polite"></p>
+    </div>
 
     <form id="searchForm" class="row">
       <input id="q" class="grow" type="search" placeholder="O escribe el nombre de la carta" autocomplete="off" maxlength="80" aria-label="Nombre de la carta">

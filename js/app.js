@@ -256,8 +256,18 @@ async function runSearch(text, hintNum, pkLang) {
   scanStatus(msg);
 }
 
+// Miniatura de lo que se ha capturado: si la lectura falla, se ve por qué.
+function showSeen(canvas) {
+  const el = $('#seen');
+  el.width = 128;
+  el.height = Math.round((128 * canvas.height) / canvas.width);
+  el.getContext('2d').drawImage(canvas, 0, 0, el.width, el.height);
+  el.hidden = false;
+}
+
 async function doScan(canvas) {
   $('#scanBtn').disabled = true;
+  showSeen(canvas);
   try {
     const r = await readCard(canvas, scanStatus);
     if (!r.name) {
