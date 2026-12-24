@@ -1,0 +1,522 @@
+import * as api from './api.js';
+import { store, keyOf, sanitizeItem, GAMES, COND, STATUS } from './store.js';
+import { encodeShare, decodeShare } from './share.js';
+import { Scanner, cardFromImage, readCard } from './scanner.js';
+
+/* ---------- utilidades ---------- */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+
+// Crea elementos sin innerHTML: los textos de las APIs y de los enlaces nunca se interpretan como HTML.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el) el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+
+const norm = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+const EUR = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+const USD = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'USD' });
+const priceText = c => (c.eur != null ? EUR.format(c.eur) : c.usd != null ? USD.format(c.usd) : '');
+
+let toastTimer = 0;
+function toast(msg) {
+  let t = $('#toast');
+  if (!t) { t = h('div', { id: 'toast', role: 'status' }); document.body.append(t); }
+  t.textContent = msg;
+  t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), 2200);
+}
+
+function chips(root, options, current, onPick) {
+  root.replaceChildren(...options.map(([value, label]) => h('button', {
+    type: 'button', class: 'chip' + (value === current ? ' on' : ''), text: label,
+    'aria-pressed': String(value === current),
+    onclick: () => onPick(value),
+  })));
+}
+
+function tile(card, onClick) {
+  const pic = card.img
+    ? h('img', { src: card.img, alt: '', loading: 'lazy' })
+    : h('div', { class: 'noimg', text: 'Sin imagen' });
+  const sub = [card.set, card.num && '#' + card.num].filter(Boolean).join(' · ');
+  const status = card.st > 0 && STATUS[card.st] + (card.ask && card.st >= 2 ? ' · ' + EUR.format(card.ask) : '');
+  return h('button', { class: 'card', type: 'button', onclick: onClick },
+    h('div', { class: 'pic' }, pic,
+      h('span', { class: 'game g-' + card.g, text: GAMES[card.g] }),
+      card.qty > 1 && h('span', { class: 'qty', text: '×' + card.qty })),
+    h('span', { class: 'name', text: card.name }),
+    sub && h('span', { class: 'sub', text: sub }),
+    priceText(card) && h('span', { class: 'price', text: priceText(card) }),
+    status && h('span', { class: 'st st-' + card.st, text: status }));
+}
+
+/* ---------- ficha de carta ---------- */
+
+const sheet = $('#sheet');
+let sheetToken = 0;
+sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });
+
+// mode: 'add' (resultado de búsqueda) · 'edit' (mi colección) · 'view' (inventario ajeno)
+async function openSheet(card, mode) {
+  const token = ++sheetToken;
+  renderSheet(card, mode, card.brief);
+  if (!sheet.open) sheet.showModal();
+  if (card.brief) {
+    let full = card;
+    try { full = await api.pkDetail(card.id, card.lang); } catch { full = { ...card, brief: false }; }
+    if (token === sheetToken && sheet.open) renderSheet(full, mode, false);
+  }
+}
+
+function renderSheet(card, mode, loading) {
+  const owned = mode === 'add' ? store.get(keyOf(card)) : null;
+  const lines = [
+    [GAMES[card.g], card.set, card.num && '#' + card.num, card.g !== 'y' && card.lang && card.lang.toUpperCase()].filter(Boolean).join(' · '),
+    card.alt,
+  ].filter(Boolean);
+  const prices = [card.eur != null && 'Cardmarket ≈ ' + EUR.format(card.eur), card.usd != null && 'TCGplayer ≈ ' + USD.format(card.usd)].filter(Boolean);
+
+  const body = h('div', { class: 'sheet-body' },
+    h('button', { class: 'close', type: 'button', 'aria-label': 'Cerrar', text: '×', onclick: () => sheet.close() }),
+    card.imgLarge || card.img
+      ? h('img', { class: 'big', src: card.imgLarge || card.img, alt: card.name })
+      : h('div', { class: 'noimg big', text: 'Sin imagen' }),
+    h('h2', { text: card.name }),
+    lines.map(t => h('p', { class: 'muted', text: t })),
+    h('p', { class: 'prices', text: loading ? 'Cargando datos y precio…' : (prices.join('  ·  ') || 'Sin precio de mercado disponible') }),
+    card.url && card.url.startsWith('https://') && h('a', { href: card.url, target: '_blank', rel: 'noopener', text: 'Ver ficha completa' }));
+
+  if (mode === 'view') {
+    body.append(h('dl', { class: 'facts' },
+      h('dt', { text: 'Cantidad' }), h('dd', { text: String(card.qty) }),
+      h('dt', { text: 'Estado' }), h('dd', { text: card.cond }),
+      h('dt', { text: 'Disponibilidad' }), h('dd', { text: STATUS[card.st] }),
+      card.ask && card.st >= 2 && [h('dt', { text: 'Precio que pide' }), h('dd', { text: EUR.format(card.ask) })]));
+  } else {
+    let qty = mode === 'edit' ? card.qty : 1;
+    const qtyOut = h('output', { text: String(qty) });
+    const setQty = n => { qty = Math.min(999, Math.max(1, n)); qtyOut.textContent = String(qty); };
+    const cond = h('select', {}, COND.map(c => h('option', { value: c, text: c })));
+    cond.value = (mode === 'edit' ? card.cond : owned && owned.cond) || 'Near Mint';
+    const st = h('select', {}, STATUS.map((s, i) => h('option', { value: String(i), text: s })));
+    st.value = String((mode === 'edit' ? card.st : owned && owned.st) || 0);
+    const ask = h('input', { type: 'number', min: '0', step: '0.01', inputMode: 'decimal', placeholder: 'Opcional' });
+    const prevAsk = mode === 'edit' ? card.ask : owned && owned.ask;
+    if (prevAsk) ask.value = String(prevAsk);
+    const askField = h('label', { class: 'field' }, 'Precio que pides (€)', ask);
+    const syncAsk = () => { askField.hidden = Number(st.value) < 2; };
+    st.addEventListener('change', syncAsk);
+    syncAsk();
+
+    const values = () => ({
+      ...card, brief: undefined, qty, cond: cond.value, st: Number(st.value),
+      ask: Number(st.value) >= 2 ? parseFloat(ask.value) || null : null,
+    });
+
+    body.append(
+      h('div', { class: 'field' }, 'Cantidad',
+        h('div', { class: 'stepper' },
+          h('button', { type: 'button', 'aria-label': 'Una menos', text: '−', onclick: () => setQty(qty - 1) }),
+          qtyOut,
+          h('button', { type: 'button', 'aria-label': 'Una más', text: '+', onclick: () => setQty(qty + 1) }))),
+      h('label', { class: 'field' }, 'Estado de la carta', cond),
+      h('label', { class: 'field' }, 'Disponibilidad', st),
+      askField);
+
+    if (mode === 'add') {
+      if (owned) body.append(h('p', { class: 'muted', text: 'Ya tienes ×' + owned.qty + ' en tu colección; se sumarán.' }));
+      body.append(h('button', {
+        class: 'btn primary block', type: 'button', disabled: loading, text: 'Añadir a mi colección',
+        onclick: () => {
+          const ok = store.add(values());
+          toast(ok ? 'Añadida a tu colección' : 'No se pudo guardar (almacenamiento lleno o bloqueado)');
+          sheet.close();
+          updateCount();
+        },
+      }));
+    } else {
+      const key = keyOf(card);
+      body.append(h('div', { class: 'row' },
+        h('button', {
+          class: 'btn primary grow', type: 'button', text: 'Guardar',
+          onclick: () => { store.update(key, values()); sheet.close(); renderCollection(); },
+        }),
+        h('button', {
+          class: 'btn danger', type: 'button', text: 'Eliminar',
+          onclick: () => {
+            if (!confirm('¿Eliminar «' + card.name + '» de tu colección?')) return;
+            store.remove(key);
+            sheet.close();
+            renderCollection();
+          },
+        })));
+    }
+  }
+  sheet.replaceChildren(body);
+}
+
+/* ---------- escanear y buscar ---------- */
+
+const settings = store.settings();
+const scanner = new Scanner($('#video'), $('#guide'));
+const scanStatus = msg => { $('#scanStatus').textContent = msg; };
+let searchToken = 0;
+
+function renderGameChips() {
+  chips($('#gameChips'), [['auto', 'Todos'], ['p', 'Pokémon'], ['m', 'Magic'], ['y', 'Yu-Gi-Oh!']], settings.game, g => {
+    settings.game = g;
+    store.setSettings(settings);
+    renderGameChips();
+    if ($('#q').value.trim()) runSearch($('#q').value);
+  });
+}
+
+async function searchGames(text) {
+  const games = settings.game === 'auto' ? ['p', 'm', 'y'] : [settings.game];
+  const settled = await Promise.allSettled(games.map(g => api.search(g, text, { pkLang: settings.pkLang })));
+  const failed = games.filter((g, i) => settled[i].status === 'rejected').map(g => GAMES[g]);
+  return { list: settled.flatMap(s => (s.status === 'fulfilled' ? s.value : [])), failed };
+}
+
+function rank(list, text, hintNum) {
+  const q = norm(text);
+  const want = hintNum ? parseInt(hintNum, 10) : NaN;
+  const score = c => {
+    const names = [norm(c.name), norm(c.alt)];
+    let s = 0;
+    if (names.includes(q)) s += 3;
+    else if (names.some(n => n && n.startsWith(q))) s += 2;
+    else if (names.some(n => n && n.includes(q))) s += 1;
+    if (want === parseInt(c.num, 10)) s += 5;
+    if (c.img) s += 0.5;
+    return s;
+  };
+  return list.map((c, i) => ({ c, i, s: score(c) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.c);
+}
+
+async function runSearch(text, hintNum) {
+  text = String(text).trim();
+  if (text.length < 2) { scanStatus('Escribe al menos 2 letras.'); return; }
+  const token = ++searchToken;
+  scanStatus('Buscando «' + text + '»…');
+  // El lector suele colar palabras de más: si no hay resultados se reintenta
+  // sin las palabras cortas y, por último, solo con la palabra más larga.
+  const ws = api.words(text);
+  const longest = [...ws].sort((a, b) => b.length - a.length)[0] || '';
+  const tries = [text, ws.filter(w => w.length > 2).join(' '), longest.length >= 4 ? longest : '']
+    .filter((t, i, a) => t && a.findIndex(x => norm(x) === norm(t)) === i);
+  let used = text;
+  let list = [];
+  let failed = [];
+  for (const t of tries) {
+    used = t;
+    ({ list, failed } = await searchGames(t));
+    if (list.length || token !== searchToken) break;
+  }
+  if (token !== searchToken) return;
+  const ranked = rank(list, used, hintNum).slice(0, 60);
+  $('#results').replaceChildren(...ranked.map(c => tile(c, () => openSheet(c, 'add'))));
+  let msg = ranked.length
+    ? ranked.length + ' resultado' + (ranked.length > 1 ? 's' : '') + ' para «' + used + '». Toca tu carta.'
+    : 'Sin resultados para «' + text + '». Corrige el nombre y vuelve a buscar.';
+  if (failed.length) msg += ' No se pudo consultar: ' + failed.join(', ') + '.';
+  scanStatus(msg);
+}
+
+async function doScan(canvas) {
+  $('#scanBtn').disabled = true;
+  try {
+    const r = await readCard(canvas, scanStatus);
+    if (!r.name) {
+      scanStatus('No he podido leer el nombre. Prueba con más luz y sin reflejos, o escríbelo abajo.');
+      return;
+    }
+    $('#q').value = r.name;
+    await runSearch(r.name, r.num);
+  } catch (e) {
+    scanStatus('No se pudo leer la carta: ' + e.message);
+  } finally {
+    $('#scanBtn').disabled = !scanner.active;
+  }
+}
+
+function stopCamera() {
+  scanner.stop();
+  $('#camStart').hidden = false;
+  $('#scanBtn').disabled = true;
+}
+
+function initScan() {
+  renderGameChips();
+  $('#pkLang').value = settings.pkLang;
+  $('#pkLang').addEventListener('change', e => {
+    settings.pkLang = e.target.value === 'en' ? 'en' : 'es';
+    store.setSettings(settings);
+  });
+
+  $('#camStart').addEventListener('click', async () => {
+    try {
+      await scanner.start();
+      $('#camStart').hidden = true;
+      $('#scanBtn').disabled = false;
+      scanStatus('');
+    } catch (e) {
+      const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
+      scanStatus(denied
+        ? 'Permiso de cámara denegado. Actívalo en el navegador o usa «Subir foto».'
+        : 'No se pudo abrir la cámara (' + (e.message || e.name) + '). Usa «Subir foto».');
+    }
+  });
+
+  $('#scanBtn').addEventListener('click', () => { if (scanner.active) doScan(scanner.capture()); });
+
+  $('#fileInput').addEventListener('change', e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); doScan(cardFromImage(img)); };
+    img.onerror = () => { URL.revokeObjectURL(url); scanStatus('No se pudo abrir esa imagen.'); };
+    img.src = url;
+  });
+
+  $('#searchForm').addEventListener('submit', e => { e.preventDefault(); runSearch($('#q').value); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
+}
+
+/* ---------- colección ---------- */
+
+let colFilter = 'all';
+
+function updateCount() {
+  const n = store.all().reduce((s, it) => s + it.qty, 0);
+  $('#colCount').textContent = n ? String(n) : '';
+}
+
+function renderCollection() {
+  updateCount();
+  const all = store.all();
+  chips($('#colChips'), [['all', 'Todas'], ['p', 'Pokémon'], ['m', 'Magic'], ['y', 'Yu-Gi-Oh!'], ['avail', 'Cambio / venta']], colFilter, v => {
+    colFilter = v;
+    renderCollection();
+  });
+  const q = norm($('#colFilter').value);
+  const list = all.filter(it =>
+    (colFilter === 'all' || (colFilter === 'avail' ? it.st > 0 : it.g === colFilter)) &&
+    (!q || norm(it.name).includes(q) || norm(it.alt).includes(q) || norm(it.set).includes(q)));
+
+  const count = all.reduce((s, it) => s + it.qty, 0);
+  const eur = all.reduce((s, it) => s + (it.eur != null ? it.eur * it.qty : 0), 0);
+  const usdOnly = all.reduce((s, it) => s + (it.eur == null && it.usd != null ? it.usd * it.qty : 0), 0);
+  const noPrice = all.filter(it => it.eur == null && it.usd == null).length;
+  $('#colSummary').replaceChildren(
+    h('strong', { text: count + (count === 1 ? ' carta' : ' cartas') }),
+    h('span', { text: all.length + ' distintas' }),
+    h('span', { text: 'Valor aprox. ' + EUR.format(eur) + (usdOnly ? ' + ' + USD.format(usdOnly) : '') }),
+    noPrice > 0 && h('span', { class: 'muted', text: noPrice + ' sin precio' }));
+
+  $('#colGrid').replaceChildren(...list.map(it => tile(it, () => openSheet(it, 'edit'))));
+  $('#colEmpty').hidden = all.length > 0;
+}
+
+async function refreshPrices() {
+  const status = $('#colStatus');
+  const btn = $('#refreshPrices');
+  btn.disabled = true;
+  status.textContent = 'Actualizando precios…';
+  let updated = 0;
+  const failed = [];
+  for (const g of Object.keys(GAMES)) {
+    const mine = store.all().filter(it => it.g === g);
+    if (!mine.length) continue;
+    try {
+      for (const fresh of await api.fetchByIds(g, mine)) {
+        const it = store.get(keyOf(fresh));
+        if (!it) continue;
+        it.eur = fresh.eur;
+        it.usd = fresh.usd;
+        if (!it.img) { it.img = fresh.img; it.imgLarge = fresh.imgLarge; }
+        if (!it.set) it.set = fresh.set;
+        updated++;
+      }
+    } catch {
+      failed.push(GAMES[g]);
+    }
+  }
+  store.save();
+  renderCollection();
+  status.textContent = 'Precios actualizados en ' + updated + ' cartas.' + (failed.length ? ' Falló: ' + failed.join(', ') + '.' : '');
+  btn.disabled = false;
+}
+
+function initCollection() {
+  $('#colFilter').addEventListener('input', renderCollection);
+  $('#refreshPrices').addEventListener('click', refreshPrices);
+
+  $('#exportBtn').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify({ v: 1, items: store.all() })], { type: 'application/json' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: 'coleccion-tcg-' + new Date().toISOString().slice(0, 10) + '.json' });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  $('#importInput').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const status = $('#colStatus');
+    try {
+      if (file.size > 5_000_000) throw new Error('archivo demasiado grande');
+      const data = JSON.parse(await file.text());
+      const list = (Array.isArray(data) ? data : data && data.items) || [];
+      const valid = list.map(sanitizeItem).filter(Boolean);
+      if (!valid.length) throw new Error('no contiene cartas');
+      if (!confirm('Se van a cargar ' + valid.length + ' cartas. Las que ya tengas se sustituyen por las de la copia. ¿Continuar?')) return;
+      store.merge(valid);
+      renderCollection();
+      status.textContent = 'Copia cargada: ' + valid.length + ' cartas.';
+    } catch (err) {
+      status.textContent = 'No se pudo cargar la copia: ' + err.message + '.';
+    }
+  });
+}
+
+/* ---------- compartir ---------- */
+
+function initShare() {
+  const p = store.profile();
+  $('#pName').value = p.name;
+  $('#pContact').value = p.contact;
+  const status = $('#shareStatus');
+
+  $('#makeLink').addEventListener('click', async () => {
+    const profile = { name: $('#pName').value.trim(), contact: $('#pContact').value.trim() };
+    store.setProfile(profile);
+    const items = store.all().filter(it => !$('#onlyAvail').checked || it.st > 0);
+    $('#linkBox').hidden = true;
+    if (!items.length) {
+      status.textContent = store.all().length
+        ? 'No tienes cartas marcadas para cambio o venta.'
+        : 'Tu colección está vacía: escanea alguna carta primero.';
+      return;
+    }
+    const url = location.origin + location.pathname + '#v=' + await encodeShare(profile, items);
+    $('#linkOut').value = url;
+    $('#openLink').href = url;
+    $('#nativeShare').hidden = !navigator.share;
+    $('#linkBox').hidden = false;
+    const notes = [items.length + ' cartas distintas en el enlace.'];
+    if (['localhost', '127.0.0.1', ''].includes(location.hostname)) {
+      notes.push('Ojo: ahora la web solo está en este ordenador, así que el enlace no se abre desde otros dispositivos hasta publicarla en internet.');
+    }
+    if (url.length > 8000) notes.push('El enlace es muy largo (' + url.length + ' caracteres) y algunas apps de mensajería pueden cortarlo; comparte solo las de cambio o venta para acortarlo.');
+    status.textContent = notes.join(' ');
+  });
+
+  $('#copyLink').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('#linkOut').value);
+      toast('Enlace copiado');
+    } catch {
+      $('#linkOut').select();
+      toast('Selecciónalo y cópialo a mano');
+    }
+  });
+
+  $('#nativeShare').addEventListener('click', () => {
+    navigator.share({ title: 'Mi inventario de cartas', url: $('#linkOut').value }).catch(() => {});
+  });
+}
+
+/* ---------- inventario de otra persona ---------- */
+
+let sharedFilter = 'all';
+let sharedCards = [];
+
+function renderShared() {
+  chips($('#sharedChips'), [['all', 'Todas'], ['trade', 'Para cambio'], ['sale', 'En venta']], sharedFilter, v => {
+    sharedFilter = v;
+    renderShared();
+  });
+  const list = sharedCards.filter(c =>
+    sharedFilter === 'all' || (sharedFilter === 'trade' ? c.st === 1 || c.st === 3 : c.st >= 2));
+  $('#sharedGrid').replaceChildren(...list.map(c => tile(c, () => openSheet(c, 'view'))));
+}
+
+async function showShared(code) {
+  const status = $('#sharedStatus');
+  $('#tabs').hidden = true;
+  document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== 'view-shared'; });
+  let data;
+  try {
+    data = await decodeShare(code);
+  } catch (e) {
+    $('#sharedHead').replaceChildren(h('strong', { text: 'Este enlace no se puede abrir' }));
+    status.textContent = 'El enlace está incompleto o dañado. Pide a quien te lo envió que lo copie entero.';
+    return;
+  }
+  $('#topNote').textContent = 'Inventario compartido';
+  $('#sharedHead').replaceChildren(
+    h('strong', { text: 'Cartas de ' + (data.name || 'un coleccionista') }),
+    data.contact && h('span', { text: 'Contacto: ' + data.contact }),
+    h('span', { class: 'muted', text: data.items.reduce((s, it) => s + it.qty, 0) + ' cartas' }));
+  status.textContent = 'Cargando ' + data.items.length + ' cartas…';
+
+  const found = new Map();
+  await Promise.all(Object.keys(GAMES).map(async g => {
+    const refs = data.items.filter(it => it.g === g);
+    try {
+      for (const c of await api.fetchByIds(g, refs)) found.set(keyOf(c), c);
+    } catch { /* se muestran como no encontradas */ }
+  }));
+  sharedCards = data.items.map(it => ({
+    ...(found.get(keyOf(it)) || { g: it.g, id: it.id, lang: it.lang, name: 'Carta no encontrada', alt: '', set: it.id, num: '', img: '', imgLarge: '', eur: null, usd: null, url: '' }),
+    qty: it.qty, st: it.st, ask: it.ask, cond: it.cond,
+  }));
+  const missing = data.items.length - found.size;
+  status.textContent = missing > 0 ? missing + ' cartas no se pudieron cargar.' : '';
+  renderShared();
+}
+
+/* ---------- navegación ---------- */
+
+let currentTab = 'scan';
+
+function showTab(tab) {
+  currentTab = tab;
+  $('#tabs').hidden = false;
+  $('#topNote').textContent = '';
+  document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== 'view-' + tab; });
+  document.querySelectorAll('#tabs button').forEach(b => {
+    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  if (tab !== 'scan') stopCamera();
+  if (tab === 'col') renderCollection();
+}
+
+function route() {
+  const m = location.hash.match(/^#v=(.+)$/);
+  if (m) showShared(m[1]);
+  else showTab(currentTab);
+}
+
+initScan();
+initCollection();
+initShare();
+updateCount();
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+window.addEventListener('hashchange', route);
+route();

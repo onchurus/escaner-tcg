@@ -1,0 +1,85 @@
+// Enlace compartido: la lista de cartas viaja comprimida dentro del propio enlace
+// (#v=...), así que no hace falta servidor ni cuenta. Lo que llega de un enlace
+// es dato ajeno: se valida todo antes de usarlo.
+
+import { GAMES, COND } from './store.js';
+
+const MAX_ITEMS = 2000;
+const MAX_BYTES = 2_000_000;
+
+function toB64u(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromB64u(text) {
+  const s = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+async function pipe(bytes, transform) {
+  const reader = new Blob([bytes]).stream().pipeThrough(transform).getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_BYTES) throw new Error('Enlace demasiado grande');
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
+}
+
+export async function encodeShare(profile, items) {
+  const payload = {
+    v: 1,
+    n: profile.name || '',
+    c: profile.contact || '',
+    i: items.map(it => [it.g, it.id, it.g === 'p' ? (it.lang === 'es' ? 'es' : 'en') : 0,
+      it.qty, it.st, it.ask || 0, Math.max(0, COND.indexOf(it.cond))]),
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  if ('CompressionStream' in window) return 'z' + toB64u(await pipe(bytes, new CompressionStream('deflate-raw')));
+  return 'r' + toB64u(bytes);
+}
+
+export async function decodeShare(code) {
+  if (typeof code !== 'string' || code.length < 2 || code.length > 400_000 || !/^[zr][A-Za-z0-9_-]+$/.test(code)) {
+    throw new Error('Enlace no válido');
+  }
+  let bytes = fromB64u(code.slice(1));
+  if (code[0] === 'z') {
+    if (!('DecompressionStream' in window)) throw new Error('Este navegador no puede abrir el enlace');
+    bytes = await pipe(bytes, new DecompressionStream('deflate-raw'));
+  }
+  const p = JSON.parse(new TextDecoder().decode(bytes));
+  if (!p || typeof p !== 'object' || !Array.isArray(p.i)) throw new Error('Enlace no válido');
+
+  const items = [];
+  for (const row of p.i.slice(0, MAX_ITEMS)) {
+    if (!Array.isArray(row)) continue;
+    const [g, id, lang, qty, st, ask, cond] = row;
+    if (!Object.hasOwn(GAMES, g) || typeof id !== 'string' || !id || id.length > 64) continue;
+    if (g === 'y' && !/^\d+$/.test(id)) continue;
+    if (g === 'm' && !/^[0-9a-f-]{36}$/.test(id)) continue;
+    items.push({
+      g, id, lang: lang === 'es' ? 'es' : 'en',
+      qty: Math.min(999, Math.max(1, Math.floor(Number(qty)) || 1)),
+      st: [0, 1, 2, 3].includes(st) ? st : 0,
+      ask: typeof ask === 'number' && isFinite(ask) && ask > 0 && ask < 1e7 ? Math.round(ask * 100) / 100 : null,
+      cond: COND[cond] || 'Near Mint',
+    });
+  }
+  return {
+    name: typeof p.n === 'string' ? p.n.slice(0, 40) : '',
+    contact: typeof p.c === 'string' ? p.c.slice(0, 120) : '',
+    items,
+  };
+}

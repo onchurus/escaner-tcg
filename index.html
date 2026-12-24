@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Escáner TCG</title>
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="top">
+  <h1>Escáner TCG</h1>
+  <p id="topNote" class="top-note"></p>
+</header>
+
+<main>
+  <!-- Escanear -->
+  <section id="view-scan" class="view" hidden>
+    <div class="chips" id="gameChips" role="group" aria-label="Juego"></div>
+
+    <div class="camera" id="camera">
+      <video id="video" playsinline muted></video>
+      <div class="guide" id="guide"><span>Encaja la carta en el marco</span></div>
+      <button class="btn primary cam-start" id="camStart" type="button">Activar cámara</button>
+    </div>
+
+    <div class="row">
+      <button class="btn primary grow" id="scanBtn" type="button" disabled>Escanear carta</button>
+      <label class="btn">Subir foto<input id="fileInput" type="file" accept="image/*" hidden></label>
+    </div>
+
+    <p id="scanStatus" class="status" role="status" aria-live="polite"></p>
+
+    <form id="searchForm" class="row">
+      <input id="q" class="grow" type="search" placeholder="O escribe el nombre de la carta" autocomplete="off" maxlength="80" aria-label="Nombre de la carta">
+      <button class="btn" type="submit">Buscar</button>
+    </form>
+    <label class="inline">Cartas Pokémon en
+      <select id="pkLang"><option value="es">español</option><option value="en">inglés</option></select>
+    </label>
+
+    <div id="results" class="grid"></div>
+  </section>
+
+  <!-- Colección -->
+  <section id="view-col" class="view" hidden>
+    <div id="colSummary" class="summary"></div>
+    <input id="colFilter" type="search" placeholder="Buscar en mi colección" autocomplete="off" aria-label="Buscar en mi colección">
+    <div class="chips" id="colChips" role="group" aria-label="Filtro"></div>
+    <div id="colGrid" class="grid"></div>
+    <p id="colEmpty" class="empty" hidden>Todavía no hay cartas. Escanea la primera.</p>
+    <div class="row wrap">
+      <button class="btn" id="refreshPrices" type="button">Actualizar precios</button>
+      <button class="btn" id="exportBtn" type="button">Guardar copia</button>
+      <label class="btn">Cargar copia<input id="importInput" type="file" accept="application/json,.json" hidden></label>
+    </div>
+    <p id="colStatus" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <!-- Compartir -->
+  <section id="view-share" class="view" hidden>
+    <h2>Comparte tu inventario</h2>
+    <p class="muted">Quien abra el enlace verá tus cartas, su estado y si las cambias o las vendes. No puede modificar nada.</p>
+    <label class="field">Tu nombre o apodo
+      <input id="pName" type="text" maxlength="40" autocomplete="nickname">
+    </label>
+    <label class="field">Cómo contactarte (lo verá cualquiera con el enlace)
+      <input id="pContact" type="text" maxlength="120" placeholder="Ej.: Instagram @usuario, zona donde quedas…">
+    </label>
+    <label class="check"><input id="onlyAvail" type="checkbox"> Mostrar solo las cartas que cambio o vendo</label>
+    <button class="btn primary" id="makeLink" type="button">Crear enlace</button>
+    <div id="linkBox" hidden>
+      <textarea id="linkOut" readonly rows="4" aria-label="Enlace para compartir"></textarea>
+      <div class="row wrap">
+        <button class="btn primary" id="copyLink" type="button">Copiar</button>
+        <button class="btn" id="nativeShare" type="button" hidden>Enviar…</button>
+        <a class="btn" id="openLink" target="_blank" rel="noopener">Ver cómo queda</a>
+      </div>
+    </div>
+    <p id="shareStatus" class="status" role="status" aria-live="polite"></p>
+    <p class="muted small">El enlace es una foto del inventario en este momento: si añades cartas, crea uno nuevo.</p>
+  </section>
+
+  <!-- Inventario de otra persona -->
+  <section id="view-shared" class="view" hidden>
+    <div id="sharedHead" class="summary"></div>
+    <div class="chips" id="sharedChips" role="group" aria-label="Filtro"></div>
+    <div id="sharedGrid" class="grid"></div>
+    <p id="sharedStatus" class="status" role="status" aria-live="polite"></p>
+    <a class="btn" href="./">Crear mi propio inventario</a>
+  </section>
+</main>
+
+<nav class="tabs" id="tabs" aria-label="Secciones">
+  <button type="button" data-tab="scan">Escanear</button>
+  <button type="button" data-tab="col">Colección <span id="colCount" class="count"></span></button>
+  <button type="button" data-tab="share">Compartir</button>
+</nav>
+
+<dialog id="sheet" aria-label="Carta"></dialog>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
