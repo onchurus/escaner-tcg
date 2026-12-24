@@ -621,9 +621,12 @@ function propose(hit) {
       return;
     }
     auto.rejected.add(keyOf(c));
-    auto.lastKey = ''; auto.lastName = ''; auto.pending = ''; auto.doneSig = null;
+    auto.lastKey = ''; auto.lastName = norm(c.name); auto.pending = '';
     showLive(null); showLock(null); setGuide('');
-    scanStatus('Descartada. Pasa la siguiente carta.');
+    scanStatus('Descartada. Si era otra edición, elígela abajo.');
+    // Las demás ediciones quedan a mano sin volver a leer la carta.
+    $('#q').value = c.name;
+    runSearch(c.name, c.num, c.g === 'p' ? settings.pkLang : undefined).catch(() => {});
   };
   el.replaceChildren(
     h('p', { class: 'confirm-q', text: '¿Añadir a la colección?' }),
@@ -737,7 +740,9 @@ async function autoTick(sig) {
   if (indexReady(indexGames())) {
     const byImage = await identifyByImage(canvas).catch(e => { console.warn('imagen:', e); return null; });
     if (!scanner.active || !settings.auto) return;
-    if (byImage && !auto.rejected.has(keyOf(byImage.card))) {
+    // La carta descartada sigue delante: no se vuelve a proponer ni a leer.
+    if (byImage && auto.rejected.has(keyOf(byImage.card))) { settle(sig, 1500); setScan('idle'); return; }
+    if (byImage) {
       auto.gap = 0; auto.pending = '';
       auto.lastName = norm(byImage.card.name);
       auto.hitSig = sig;
@@ -851,10 +856,20 @@ async function startAuto() {
   // El índice de imágenes y el lector de texto se bajan a la vez; se empieza a
   // escanear con lo primero que llegue.
   const games = indexGames();
-  const ready = () => { if (scanner.active && settings.auto) scanStatus('Escaneo automático activo: pasa las cartas por el marco.'); };
+  const state = Object.fromEntries(games.map(g => [g, 'wait']));
+  // Dice qué juegos se reconocen ya y cuáles siguen bajando.
+  const report = () => {
+    if (!scanner.active || !settings.auto || auto.confirm) return;
+    const done = games.filter(g => state[g] === 'ok').map(g => GAMES[g]);
+    const left = games.filter(g => state[g] === 'wait').map(g => GAMES[g]);
+    if (!done.length && !auto.engine) return;
+    scanStatus(left.length
+      ? (done.length ? 'Listo para ' + done.join(' y ') + '. ' : '') + 'Cargando ' + left.join(' y ') + '…'
+      : 'Pasa las cartas por el marco.');
+  };
   // Uno detrás de otro: el primero (Pokémon en «Todos») queda listo cuanto antes.
-  games.reduce((prev, g) => prev.then(() => loadIndex(g).then(ready, () => {})), Promise.resolve());
-  warmUp().then(() => { auto.engine = true; ready(); }, e => { if (!indexReady(games)) scanStatus('No se pudo cargar el lector: ' + e.message); });
+  games.reduce((prev, g) => prev.then(() => loadIndex(g).then(() => { state[g] = 'ok'; }, () => { state[g] = 'fail'; }).then(report)), Promise.resolve());
+  warmUp().then(() => { auto.engine = true; report(); }, e => { if (!indexReady(games)) scanStatus('No se pudo cargar el lector: ' + e.message); });
   autoLoop();
 }
 
@@ -960,8 +975,17 @@ function renderCollection() {
     h('span', { text: 'Valor aprox. ' + formats[settings.cur].format(value) }),
     ...(noPrice > 0 ? [h('span', { class: 'muted', text: noPrice + ' sin precio' })] : []));
 
+  const sort = $('#colSort').value;
+  const val = it => priceVal(it) ?? -1;
+  if (sort === 'new') list.reverse();
+  else if (sort === 'price') list.sort((a, b) => val(b) - val(a));
+  else if (sort === 'cheap') list.sort((a, b) => (priceVal(a) ?? Infinity) - (priceVal(b) ?? Infinity));
+  else if (sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  else if (sort === 'qty') list.sort((a, b) => b.qty - a.qty);
+
   $('#colGrid').replaceChildren(...list.map(it => tile(it, () => openSheet(it, 'edit'))));
-  $('#colEmpty').hidden = all.length > 0;
+  $('#colEmpty').hidden = list.length > 0;
+  $('#colEmpty').textContent = all.length ? 'Ninguna carta coincide con el filtro.' : 'Todavía no hay cartas. Escanea la primera.';
 }
 
 async function refreshPrices() {
@@ -996,6 +1020,7 @@ async function refreshPrices() {
 
 function initCollection() {
   $('#colFilter').addEventListener('input', renderCollection);
+  $('#colSort').addEventListener('change', renderCollection);
   $('#refreshPrices').addEventListener('click', refreshPrices);
 
   $('#exportBtn').addEventListener('click', () => {

@@ -1,0 +1,30 @@
+{
+ "name": "Escáner TCG",
+ "short_name": "Escáner TCG",
+ "description": "Escanea cartas de Pokémon, Magic y Yu-Gi-Oh!, guarda tu colección y mira su precio.",
+ "lang": "es",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "orientation": "portrait",
+ "background_color": "#0c0c0e",
+ "theme_color": "#0c0c0e",
+ "icons": [
+  {
+   "src": "icons/icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icons/icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icons/maskable-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
