@@ -33,17 +33,74 @@ function integral(source, sw, sh) {
   const d = ctx.getImageData(0, 0, w, h).data;
   const W1 = w + 1;
   const sum = new Float64Array(W1 * (h + 1) * 3);
+  const gray = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
     let r = 0, g = 0, b = 0;
     for (let x = 0; x < w; x++) {
       const i = (y * w + x) * 4;
+      gray[y * w + x] = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2];
       r += d[i]; g += d[i + 1]; b += d[i + 2];
       const o = ((y + 1) * W1 + x + 1) * 3;
       const up = (y * W1 + x + 1) * 3;
       sum[o] = sum[up] + r; sum[o + 1] = sum[up + 1] + g; sum[o + 2] = sum[up + 2] + b;
     }
   }
-  return { sum, w, h, W1 };
+  return { sum, w, h, W1, gray };
+}
+
+// Dónde está la carta en la imagen: se busca el rectángulo con proporción de
+// carta cuyos cuatro lados caen sobre bordes marcados. Así da igual que la carta
+// quede pequeña o descentrada. Devuelve hasta `max` rectángulos en fracciones.
+function locate(I, max = 2) {
+  const { w, h, gray } = I;
+  const W1 = w + 1;
+  // Sumas acumuladas del cambio horizontal (bordes verticales) y del vertical.
+  const ex = new Float32Array(W1 * (h + 1));
+  const ey = new Float32Array(W1 * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let rx = 0, ry = 0;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      rx += x > 0 && x < w - 1 ? Math.abs(gray[i + 1] - gray[i - 1]) : 0;
+      ry += y > 0 && y < h - 1 ? Math.abs(gray[i + w] - gray[i - w]) : 0;
+      ex[(y + 1) * W1 + x + 1] = ex[y * W1 + x + 1] + rx;
+      ey[(y + 1) * W1 + x + 1] = ey[y * W1 + x + 1] + ry;
+    }
+  }
+  const box = (T, x0, y0, x1, y1) => {
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(w, x1); y1 = Math.min(h, y1);
+    if (x1 <= x0 || y1 <= y0) return 0;
+    return (T[y1 * W1 + x1] - T[y0 * W1 + x1] - T[y1 * W1 + x0] + T[y0 * W1 + x0]) / ((x1 - x0) * (y1 - y0));
+  };
+  const found = [];
+  for (let rh = Math.round(h * 0.42); rh <= h; rh += 2) {
+    const rw = Math.round(rh * CARD_RATIO);
+    if (rw > w) break;
+    const my = Math.round(rh * 0.1), mx = Math.round(rw * 0.1);
+    for (let y0 = 0; y0 + rh <= h; y0 += 2) {
+      for (let x0 = 0; x0 + rw <= w; x0 += 2) {
+        const x1 = x0 + rw, y1 = y0 + rh;
+        const l = box(ex, x0 - 1, y0 + my, x0 + 2, y1 - my);
+        if (l < 6) continue;
+        const r = box(ex, x1 - 2, y0 + my, x1 + 1, y1 - my);
+        if (r < 6) continue;
+        const t = box(ey, x0 + mx, y0 - 1, x1 - mx, y0 + 2);
+        const b = box(ey, x0 + mx, y1 - 2, x1 - mx, y1 + 1);
+        // Tres lados claros bastan: uno puede quedar tapado o fuera de la imagen.
+        const s = l + r + t + b - Math.min(l, r, t, b) + 2 * Math.min(l, r, t, b);
+        if (Math.min(t, b) < 3) continue;
+        found.push({ s, x0, y0, rw, rh });
+      }
+    }
+  }
+  found.sort((a, b) => b.s - a.s);
+  const out = [];
+  for (const f of found) {
+    const far = out.every(o => Math.abs(o.x0 - f.x0) + Math.abs(o.y0 - f.y0) + Math.abs(o.rh - f.rh) > h * 0.12);
+    if (far) out.push(f);
+    if (out.length >= max) break;
+  }
+  return out.map(f => ({ x: f.x0 / w, y: f.y0 / h, w: f.rw / w, h: f.rh / h }));
 }
 
 // Huella del rectángulo (x, y, rw, rh en fracciones 0..1 de la imagen).
@@ -200,12 +257,16 @@ function quant(d) {
 // Busca lo capturado entre todas las cartas de los juegos dados, sin leer texto.
 // La carta puede llenar el marco o quedar más pequeña en el centro: se prueban
 // varios tamaños. Devuelve hasta `keep` candidatas [{ g, meta, score, rect }].
+export function locateCard(canvas) { return locate(integral(canvas, canvas.width, canvas.height), 3); }
+
 export function findCards(canvas, games, keep = 8) {
   const ixs = ready(games);
   if (!ixs.length) return [];
   const I = integral(canvas, canvas.width, canvas.height);
   const aspect = canvas.width / canvas.height;
-  const hints = [1, 0.86, 0.72, 0.6].map(hh => ({ x: 0, y: (1 - hh) / 2, w: 1, h: hh }));
+  const centred = hs => hs.map(hh => ({ x: 0, y: (1 - hh) / 2, w: 1, h: hh }));
+  const seen = locate(I);
+  const hints = seen.length ? [...seen, ...centred(seen.length > 1 ? [1, 0.72] : [1, 0.86, 0.72])] : centred([1, 0.86, 0.72, 0.6]);
   const mk = rects => rects.map(rect => ({ rect, q: quant(describe(I, rect.x, rect.y, rect.w, rect.h, CW, CH)) }));
 
   // Pasada 1: pocas posiciones contra todas las cartas; se guardan las mejores.
