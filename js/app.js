@@ -238,7 +238,9 @@ function queryTries(text) {
   const ws = api.words(text);
   const split = text.replace(/(\p{Ll})(VMAX|VSTAR|V|EX|GX|ex)(?=\s|$)/gu, '$1 $2');
   const byLength = ws.filter(w => w.length >= 4).sort((x, y) => y.length - x.length).slice(0, 3);
-  return [text, split, ws.filter(w => w.length > 2).join(' '), ...byLength]
+  // La «V» final en cursiva a veces se lee como «y» o «v» pegada: «Raichuy» → «Raichu V».
+  const asV = text.replace(/(\p{Ll})[yvY]$/u, '$1 V');
+  return [text, split, asV, ws.filter(w => w.length > 2).join(' '), ...byLength]
     .filter((t, i, a) => t && a.findIndex(x => norm(x) === norm(t)) === i);
 }
 
@@ -421,10 +423,16 @@ async function autoTick() {
   auto.lastName = name;
   showSeen(canvas);
   scanStatus('Identificando «' + r.name + '»…');
-  const hit = await identify({ ...r, ...(await readNumber(canvas)) });
-  if (!hit) {
-    scanStatus('He leído «' + r.name + '» pero no encuentro esa carta. Búscala a mano abajo.');
+  const numInfo = await readNumber(canvas, r.foot);
+  const hit = await identify({ ...r, ...numInfo });
+  if (!hit || !hit.exact) {
+    // Sin edición confirmada no se añade a ciegas: se enseñan las candidatas.
     $('#q').value = r.name;
+    await runSearch(r.name, numInfo.num, r.lang);
+    if ($('#results').children.length) {
+      scanStatus('He leído «' + r.name + '» pero no he podido confirmar la edición. Toca tu carta en la lista, o acércala para que se lea el número.');
+      beep();
+    }
     return;
   }
   const key = keyOf(hit.card);
