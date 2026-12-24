@@ -216,11 +216,24 @@ export function loadIndex(g) {
   if (!indexes[g]) {
     indexes[g] = Promise.all([
       fetch('data/' + g + '.json').then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))),
-      fetch('data/' + g + '.bin').then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status)))),
+      fetch('data/' + g + '.idx').then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status)))),
     ]).then(([meta, buf]) => {
-      const data = new Int8Array(buf);
+      // El archivo guarda 4 bits por valor (dos por byte) para pesar la mitad;
+      // aquí se despliega y se anota la longitud de cada huella.
+      const src = new Uint8Array(buf);
+      const data = new Int8Array(src.length * 2);
+      for (let i = 0; i < src.length; i++) {
+        data[2 * i] = ((src[i] >> 4) ^ 8) - 8;
+        data[2 * i + 1] = ((src[i] & 15) ^ 8) - 8;
+      }
       const n = Math.min(meta.length, Math.floor(data.length / CLEN));
-      return { g, meta, data, n, ready: true };
+      const inv = new Float32Array(n);
+      for (let c = 0; c < n; c++) {
+        let len = 0;
+        for (let k = c * CLEN, e = k + CLEN; k < e; k++) len += data[k] * data[k];
+        inv[c] = 1 / (Math.sqrt(len) || 1);
+      }
+      return { g, meta, data, n, inv, ready: true };
     });
     const mine = indexes[g];
     // Si falla, no se reintenta hasta pasado un minuto.
@@ -273,8 +286,8 @@ export function findCards(canvas, games, keep = 8) {
   const coarse = mk(hints.map(hn => rectsFor(hn, aspect, [0])[1]));
   const pool = [];
   for (const ix of ixs) {
-    const { data, n } = ix;
-    const best = new Int32Array(n);
+    const { data, n, inv } = ix;
+    const best = new Float32Array(n);
     for (let c = 0; c < n; c++) {
       const o = c * CLEN;
       let top = -1e9;
@@ -284,7 +297,7 @@ export function findCards(canvas, games, keep = 8) {
         for (let k = 0; k < CLEN; k++) dot += q[k] * data[o + k];
         if (dot > top) top = dot;
       }
-      best[c] = top;
+      best[c] = top * inv[c];
     }
     const order = Array.from(best.keys()).sort((a, b) => best[b] - best[a]).slice(0, 250);
     for (const c of order) pool.push({ ix, c });
@@ -292,7 +305,6 @@ export function findCards(canvas, games, keep = 8) {
 
   // Pasada 2: todas las posiciones, solo contra las mejores de la primera.
   const fine = mk(hints.flatMap(hn => rectsFor(hn, aspect, [-0.07, 0, 0.07])));
-  const SCALE = 508 * 508;
   const out = pool.map(({ ix, c }) => {
     const o = c * CLEN;
     let top = -1e9;
@@ -302,7 +314,7 @@ export function findCards(canvas, games, keep = 8) {
       for (let k = 0; k < CLEN; k++) dot += v.q[k] * ix.data[o + k];
       if (dot > top) { top = dot; rect = v.rect; }
     }
-    return { g: ix.g, meta: ix.meta[c], score: top / SCALE, rect };
+    return { g: ix.g, meta: ix.meta[c], score: (top * ix.inv[c]) / 508, rect };
   });
   return out.sort((a, b) => b.score - a.score).slice(0, keep);
 }
