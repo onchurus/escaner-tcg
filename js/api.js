@@ -50,7 +50,30 @@ function mtgCard(c) {
     img: face.small || '', imgLarge: face.normal || '',
     eur: price(p.eur) ?? price(p.eur_foil), usd: price(p.usd) ?? price(p.usd_foil),
     url: c.scryfall_uri || '',
+    setCode: c.set || '',
   };
+}
+
+// Scryfall solo da precio a la impresión en inglés. A las cartas en otro idioma
+// sin precio se les pone el de la misma edición y número en inglés, como referencia.
+async function mtgFillPrices(cards) {
+  const need = cards.filter(c => c.lang !== 'en' && c.eur == null && c.usd == null && c.setCode && c.num);
+  for (let i = 0; i < need.length; i += 75) {
+    const part = need.slice(i, i + 75);
+    try {
+      const d = await getJSON(SCRYFALL + 'cards/collection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifiers: part.map(c => ({ set: c.setCode, collector_number: c.num })) }),
+      });
+      const en = new Map(d.data.map(c => [c.set + '/' + c.collector_number, mtgCard(c)]));
+      for (const c of part) {
+        const e = en.get(c.setCode + '/' + c.num);
+        if (e) { c.eur = e.eur; c.usd = e.usd; }
+      }
+    } catch { /* sin precio de referencia: se queda sin precio */ }
+  }
+  return cards;
 }
 
 async function mtgQuery(q, extra = '') {
@@ -81,7 +104,7 @@ async function mtgSearch(text) {
       if (e.status !== 404) throw e;
     }
   }
-  return res;
+  return mtgFillPrices(res);
 }
 
 async function mtgByIds(refs) {
@@ -95,7 +118,7 @@ async function mtgByIds(refs) {
     });
     out.push(...d.data.map(mtgCard));
   }
-  return out;
+  return mtgFillPrices(out);
 }
 
 /* ---------- Pokémon: TCGdex ---------- */
