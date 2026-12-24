@@ -182,22 +182,48 @@ function renderGameChips() {
   });
 }
 
-async function searchGames(text) {
-  const games = settings.game === 'auto' ? ['p', 'm', 'y'] : [settings.game];
-  const settled = await Promise.allSettled(games.map(g => api.search(g, text, { pkLang: settings.pkLang })));
-  const failed = games.filter((g, i) => settled[i].status === 'rejected').map(g => GAMES[g]);
-  return { list: settled.flatMap(s => (s.status === 'fulfilled' ? s.value : [])), failed };
+// Cada juego prueba las variantes del texto por orden hasta dar resultados.
+async function searchGame(g, tries, pkLang) {
+  for (let i = 0; i < tries.length; i++) {
+    const list = await api.search(g, tries[i], { pkLang: pkLang || settings.pkLang });
+    if (list.length) return { list, step: i };
+  }
+  return { list: [], step: Infinity };
 }
 
-function rank(list, text, hintNum) {
-  const q = norm(text);
+async function searchGames(tries, pkLang) {
+  const games = settings.game === 'auto' ? ['p', 'm', 'y'] : [settings.game];
+  const settled = await Promise.allSettled(games.map(g => searchGame(g, tries, pkLang)));
+  const failed = games.filter((g, i) => settled[i].status === 'rejected').map(g => GAMES[g]);
+  const ok = settled.filter(s => s.status === 'fulfilled').map(s => s.value);
+  // Solo cuentan los juegos que acertaron con la variante más fiel al texto:
+  // si Pokémon encuentra «Mewtwo V», no se mezclan cartas de otro juego halladas con una palabra suelta.
+  const step = Math.min(...ok.map(r => r.step), Infinity);
+  return { list: ok.filter(r => r.step === step).flatMap(r => r.list), failed, step };
+}
+
+// texts: el texto leído y la variante que dio resultados; puntúa la que mejor encaje.
+function rank(list, texts, hintNum) {
   const want = hintNum ? parseInt(hintNum, 10) : NaN;
-  const score = c => {
-    const names = [norm(c.name), norm(c.alt)];
+  const queries = texts.map(t => ({ q: norm(t), words: api.words(norm(t)) }));
+  const textScore = (names, { q, words }) => {
     let s = 0;
     if (names.includes(q)) s += 3;
-    else if (names.some(n => n && n.startsWith(q))) s += 2;
-    else if (names.some(n => n && n.includes(q))) s += 1;
+    else if (names.some(n => n.startsWith(q))) s += 2;
+    else if (names.some(n => n.includes(q))) s += 1;
+    // Palabras del texto que aparecen en el nombre («Pot GREED» → «Pot of Greed»).
+    const shared = Math.max(0, ...names.map(n => {
+      const nw = api.words(n);
+      return words.filter(w => nw.includes(w)).length;
+    }));
+    return words.length ? s + (3 * shared) / words.length : s;
+  };
+  const score = c => {
+    const names = [norm(c.name), norm(c.alt)].filter(Boolean);
+    // El texto leído pesa el doble que la variante de reintento, y el nombre
+    // impreso en la carta desempata frente al nombre en otro idioma.
+    let s = 2 * textScore(names, queries[0]) + textScore(names, queries[queries.length - 1]);
+    if (queries.some(qq => names[0] === qq.q)) s += 0.25;
     if (want === parseInt(c.num, 10)) s += 5;
     if (c.img) s += 0.5;
     return s;
@@ -205,27 +231,23 @@ function rank(list, text, hintNum) {
   return list.map((c, i) => ({ c, i, s: score(c) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.c);
 }
 
-async function runSearch(text, hintNum) {
+async function runSearch(text, hintNum, pkLang) {
   text = String(text).trim();
   if (text.length < 2) { scanStatus('Escribe al menos 2 letras.'); return; }
   const token = ++searchToken;
   scanStatus('Buscando «' + text + '»…');
-  // El lector suele colar palabras de más: si no hay resultados se reintenta
-  // sin las palabras cortas y, por último, solo con la palabra más larga.
+  // El lector suele colar palabras de más o pegar el sufijo al nombre («MewtwoV»,
+  // «Charizardex»): se prueba el texto tal cual, con el sufijo separado, sin las
+  // palabras cortas y, por último, con las palabras más largas una a una.
   const ws = api.words(text);
-  const longest = [...ws].sort((a, b) => b.length - a.length)[0] || '';
-  const tries = [text, ws.filter(w => w.length > 2).join(' '), longest.length >= 4 ? longest : '']
+  const split = text.replace(/(\p{Ll})(VMAX|VSTAR|V|EX|GX|ex)(?=\s|$)/gu, '$1 $2');
+  const byLength = ws.filter(w => w.length >= 4).sort((x, y) => y.length - x.length).slice(0, 3);
+  const tries = [text, split, ws.filter(w => w.length > 2).join(' '), ...byLength]
     .filter((t, i, a) => t && a.findIndex(x => norm(x) === norm(t)) === i);
-  let used = text;
-  let list = [];
-  let failed = [];
-  for (const t of tries) {
-    used = t;
-    ({ list, failed } = await searchGames(t));
-    if (list.length || token !== searchToken) break;
-  }
+  const { list, failed, step } = await searchGames(tries, pkLang);
   if (token !== searchToken) return;
-  const ranked = rank(list, used, hintNum).slice(0, 60);
+  const used = tries[step] || text;
+  const ranked = rank(list, [text, used], hintNum).slice(0, 60);
   $('#results').replaceChildren(...ranked.map(c => tile(c, () => openSheet(c, 'add'))));
   let msg = ranked.length
     ? ranked.length + ' resultado' + (ranked.length > 1 ? 's' : '') + ' para «' + used + '». Toca tu carta.'
@@ -243,7 +265,7 @@ async function doScan(canvas) {
       return;
     }
     $('#q').value = r.name;
-    await runSearch(r.name, r.num);
+    await runSearch(r.name, r.num, r.lang);
   } catch (e) {
     scanStatus('No se pudo leer la carta: ' + e.message);
   } finally {

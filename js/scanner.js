@@ -1,33 +1,45 @@
-// Cámara y lectura (OCR) del nombre y del número de la carta.
-// El OCR es Tesseract.js, que se descarga de jsDelivr la primera vez que se escanea.
+// Cámara y lectura del nombre y del número de la carta.
+// El lector es PP-OCR (modelos de PaddleOCR) ejecutado en el propio dispositivo con
+// onnxruntime-web: detecta y lee texto sobre ilustraciones, cosa que un OCR de
+// documentos no consigue. Se descarga la primera vez que se escanea (~13 MB).
 
-const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+const OCR_LIB = 'https://cdn.jsdelivr.net/npm/esearch-ocr@8.5.2/+esm';
+const MODELS = 'https://huggingface.co/snowfluke/ppu-paddle-ocr-models/resolve/main/';
+const DET = MODELS + 'detection/PP-OCRv5_mobile_det_infer.onnx';
+const REC = MODELS + 'recognition/multi/latin/v5/latin_PP-OCRv5_mobile_rec_infer.onnx';
+const DICT = MODELS + 'recognition/multi/latin/v5/ppocrv5_latin_dict.txt';
+
 const CARD_RATIO = 63 / 88; // ancho / alto de una carta estándar
+const MAX_W = 900;          // ancho al que se reduce la carta antes de leer
 
-let workerPromise = null;
-let onProgress = null;
+let enginePromise = null;
 
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = src;
-    s.onload = resolve;
-    s.onerror = () => reject(new Error('No se pudo descargar el lector de texto'));
-    document.head.append(s);
-  });
-}
-
-function getWorker() {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      if (!window.Tesseract) await loadScript(TESSERACT_URL);
-      return window.Tesseract.createWorker(['eng', 'spa'], 1, {
-        logger: m => { if (onProgress && m.status) onProgress(m); },
+function getEngine() {
+  if (!enginePromise) {
+    enginePromise = (async () => {
+      const [ort, lib, dictText] = await Promise.all([
+        import(ORT + 'ort.wasm.min.mjs'),
+        import(OCR_LIB),
+        fetch(DICT).then(r => {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.text();
+        }),
+      ]);
+      ort.env.wasm.wasmPaths = ORT;
+      ort.env.wasm.numThreads = 1;
+      // La librería cuenta el diccionario desde una posición más que este archivo:
+      // sin quitar la primera línea, todas las letras salen desplazadas.
+      const decodeDic = dictText.split('\n').slice(1).join('\n');
+      return lib.init({
+        ort,
+        det: { input: DET },
+        rec: { input: REC, decodeDic, optimize: { space: false } },
       });
     })();
-    workerPromise.catch(() => { workerPromise = null; });
+    enginePromise.catch(() => { enginePromise = null; });
   }
-  return workerPromise;
+  return enginePromise;
 }
 
 export class Scanner {
@@ -93,87 +105,75 @@ export function cardFromImage(img) {
   return c;
 }
 
-// Franja de la carta, ampliada, en grises y con el contraste estirado.
-function strip(card, x0, y0, x1, y1, targetW) {
-  const sw = card.width * (x1 - x0);
-  const sh = card.height * (y1 - y0);
-  const k = targetW / sw;
+// Franja horizontal de la carta (y0..y1 en fracción de su alto), reducida a MAX_W.
+function band(card, y0, y1) {
+  const k = Math.min(1, MAX_W / card.width);
   const c = document.createElement('canvas');
-  c.width = Math.round(targetW);
-  c.height = Math.max(1, Math.round(sh * k));
-  const ctx = c.getContext('2d', { willReadFrequently: true });
+  c.width = Math.round(card.width * k);
+  c.height = Math.max(8, Math.round(card.height * (y1 - y0) * k));
+  const ctx = c.getContext('2d');
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(card, card.width * x0, card.height * y0, sw, sh, 0, 0, c.width, c.height);
-  const im = ctx.getImageData(0, 0, c.width, c.height);
-  const d = im.data;
-  let lo = 255;
-  let hi = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    const y = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000;
-    d[i] = y;
-    if (y < lo) lo = y;
-    if (y > hi) hi = y;
-  }
-  const range = Math.max(1, hi - lo);
-  for (let i = 0; i < d.length; i += 4) {
-    const y = ((d[i] - lo) * 255) / range;
-    d[i] = d[i + 1] = d[i + 2] = y;
-  }
-  ctx.putImageData(im, 0, 0);
+  ctx.drawImage(card, 0, card.height * y0, card.width, card.height * (y1 - y0), 0, 0, c.width, c.height);
   return c;
 }
 
-const NOISE = /^(basic|b[aá]sico|stage|fase|hp|ps|pv)$/iu;
-const SHORT_OK = /^(ex|gx|v|x|of|de|el|la|le|du|to|in|on|my|mr|dr|no|y)$/iu;
-const MIN_CONF = 75;
-// Líneas que no son el nombre: rótulo del tipo de carta y "Evoluciona de…".
-const LABEL_LINE = /^(evolves from|evoluciona de)\b|^(entrenador|trainer|partidario|supporter|objeto|item|estadio|stadium|energ[ií]a|energy|\s)+$/iu;
-
-function cleanWord(text) {
-  const w = String(text).replace(/[^\p{L}\p{N}'’-]/gu, '').replace(/^[-'’]+|[-'’]+$/g, '');
-  if (!w || /^\d+$/.test(w) || NOISE.test(w)) return '';
-  const letters = (w.match(/\p{L}/gu) || []).length;
-  return letters >= 3 || SHORT_OK.test(w) ? w : '';
+async function readLines(engine, canvas) {
+  const res = await engine.ocr(canvas);
+  return (res.src || [])
+    .filter(l => l.text && l.text.trim() && l.mean >= 0.6)
+    .map(l => {
+      const ys = l.box.map(p => p[1]);
+      const xs = l.box.map(p => p[0]);
+      const top = Math.min(...ys);
+      const bottom = Math.max(...ys);
+      return { text: l.text.trim(), conf: l.mean, x: Math.min(...xs), cy: (top + bottom) / 2, h: bottom - top };
+    });
 }
 
-// El nombre es el texto más grande de la franja superior: gana la línea cuyas
-// palabras fiables son más altas. Lo demás (símbolos de coste, PS, "Evoluciona
-// de…") suele leerse con poca confianza o en letra más pequeña.
-function bestLine(data) {
-  let best = '';
-  let bestH = 0;
-  for (const line of data.lines || []) {
-    const good = (line.words || [])
-      .filter(w => w.confidence >= MIN_CONF)
-      .map(w => ({ text: cleanWord(w.text), h: w.bbox ? w.bbox.y1 - w.bbox.y0 : 1 }))
-      .filter(w => w.text);
-    if (!good.some(w => w.text.length >= 3)) continue;
-    const joined = good.map(w => w.text).join(' ');
-    if (LABEL_LINE.test(joined)) continue;
-    const hs = good.filter(w => w.text.length >= 3).map(w => w.h).sort((a, b) => a - b);
-    const median = hs[Math.floor(hs.length / 2)];
-    if (median > bestH) { bestH = median; best = good.map(w => w.text).join(' '); }
-  }
-  return best;
+// Rótulos que comparten la franja con el nombre y no forman parte de él.
+const LABEL = /^(basic|b[aá]sico|stage|fase|hp|ps|pv|entrenador|trainer|partidario|supporter|objeto|item|estadio|stadium|energ[ií]a|energy|pok[eé]mon)$/iu;
+const EVOLVES = /^(evolves|evoluciona)\b/iu;
+const ES_HINT = /\b(b[aá]sico|fase|evoluciona|entrenador|partidario|objeto|estadio|ps)\b/iu;
+const EN_HINT = /\b(basic|stage|evolves|trainer|supporter|item|stadium|hp)\b/iu;
+
+function cleanName(text) {
+  return text
+    .split(/\s+/)
+    .map(w => w.replace(/[^\p{L}\p{N}'’-]/gu, '').replace(/^[-'’]+|[-'’]+$/g, ''))
+    .filter(w => w && !/^\D{0,2}\d+$/.test(w) && !LABEL.test(w.replace(/\d+$/, '')))
+    .join(' ');
 }
 
-// card: canvas con la carta encuadrada. Devuelve { name, num }.
+// El nombre es el texto más grande de la parte alta de la carta. A veces el
+// detector lo parte en varias cajas (una por palabra): se unen las de la misma fila.
+function pickName(lines) {
+  const cands = lines
+    .filter(l => !EVOLVES.test(l.text))
+    .map(l => ({ ...l, name: cleanName(l.text) }))
+    .filter(l => (l.name.match(/\p{L}/gu) || []).length >= 3);
+  if (!cands.length) return '';
+  const best = cands.reduce((a, b) => (b.h * b.conf > a.h * a.conf ? b : a));
+  const row = cands.filter(l => Math.abs(l.cy - best.cy) < best.h * 0.6 && l.h > best.h * 0.6);
+  return row.sort((a, b) => a.x - b.x).map(l => l.name).join(' ');
+}
+
+// card: canvas con la carta encuadrada. Devuelve { name, num, lang }.
 export async function readCard(card, onStatus) {
-  onProgress = m => {
-    if (!onStatus) return;
-    if (m.status.startsWith('loading') || m.status.startsWith('initializ')) onStatus('Preparando el lector (solo la primera vez)…');
-  };
-  const worker = await getWorker();
-  if (onStatus) onStatus('Leyendo el nombre…');
-  const top = await worker.recognize(strip(card, 0.04, 0.025, 0.96, 0.15, 1400));
-  const name = bestLine(top.data);
+  if (onStatus) onStatus('Preparando el lector (la primera vez descarga unos 13 MB)…');
+  const engine = await getEngine();
 
-  if (onStatus) onStatus('Leyendo el número…');
+  if (onStatus) onStatus('Leyendo la carta…');
+  // El 30 % superior deja margen si la carta no está bien encajada en el marco.
+  const top = await readLines(engine, band(card, 0, 0.3));
+  const name = pickName(top);
+  const all = top.map(l => l.text).join(' ');
+  const lang = ES_HINT.test(all) ? 'es' : EN_HINT.test(all) ? 'en' : '';
+
   let num = '';
   try {
-    const bottom = await worker.recognize(strip(card, 0.02, 0.85, 0.98, 0.985, 1600));
-    const m = String(bottom.data.text || '').match(/(\d{1,3})\s*\/\s*(\d{2,3})/);
+    const bottom = await readLines(engine, band(card, 0.84, 1));
+    const m = bottom.map(l => l.text).join(' ').match(/(\d{1,3})\s*\/\s*(\d{2,3})/);
     if (m) num = String(parseInt(m[1], 10));
-  } catch { /* el número es solo una ayuda */ }
-  return { name, num };
+  } catch { /* el número es solo una ayuda para ordenar los resultados */ }
+  return { name, num, lang };
 }
