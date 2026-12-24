@@ -162,10 +162,13 @@ def fetch_yugioh(con, http):
         sets = c.get("card_sets") or [{}]
         code = clean(sets[0].get("set_code"))  # p. ej. «LOB-EN001»
         set_code, _, number = code.partition("-")
-        rows.append(row(
-            "yugioh", c.get("id"), c.get("name"), set_code, number, "en",
-            images[0].get("image_url_small") or images[0].get("image_url") or "",
-        ))
+        # Una fila por ilustración: card_id es el de la imagen y art_id el de la
+        # carta, así las ilustraciones alternativas también entran en el índice.
+        for im in images:
+            rows.append(row(
+                "yugioh", im.get("id") or c.get("id"), c.get("name"), set_code, number, "en",
+                im.get("image_url_small") or im.get("image_url") or "", c.get("id"),
+            ))
     return save(con, rows, "Yu-Gi-Oh!")
 
 

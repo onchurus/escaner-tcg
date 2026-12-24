@@ -1,7 +1,7 @@
 import * as api from './api.js';
 import { store, keyOf, itemKey, sanitizeItem, GAMES, COND, STATUS, CURRENCIES } from './store.js';
 import { encodeShare, decodeShare } from './share.js';
-import { Scanner, cardFromImage, readCard, readName, readNumber, warmUp, sigDiff } from './scanner.js';
+import { Scanner, cardFromImage, readCard, readName, readNumber, readStrip, warmUp, sigDiff } from './scanner.js';
 import { matchCards, findCards, findByArt, loadIndex, indexReady } from './match.js';
 
 /* ---------- utilidades ---------- */
@@ -114,13 +114,17 @@ async function openSheet(card, mode) {
     let full = card;
     try { full = await api.pkDetail(card.id, card.lang); } catch { full = { ...card, brief: false }; }
     if (token === sheetToken && sheet.open) renderSheet(full, mode, false);
+  } else if (card.g === 'y' && !card.sets && mode !== 'view') {
+    // Las ediciones no se guardan con la carta: se piden al abrir la ficha.
+    const full = (await api.fetchByIds('y', [card]).catch(() => []))[0];
+    if (full && token === sheetToken && sheet.open) renderSheet({ ...card, sets: full.sets, base: full.base }, mode, false);
   }
 }
 
 // Enlaces para contrastar el precio fuera de la app. Se busca por el nombre en
 // inglés cuando se conoce, que es como lo listan esas tiendas.
 function priceLinks(card) {
-  const q = encodeURIComponent([card.g === 'm' && card.alt ? card.alt : card.name, card.g === 'p' && card.num].filter(Boolean).join(' '));
+  const q = encodeURIComponent([card.g === 'm' && card.alt ? card.alt : card.name, card.g !== 'm' && card.num].filter(Boolean).join(' '));
   const game = { p: ['pokemon', 'Pokemon', 'pokemon'], m: ['magic', 'Magic', 'mtg'], y: ['yugioh', 'YuGiOh', 'yugioh'] }[card.g];
   if (!game) return [];
   return [
@@ -133,12 +137,21 @@ function priceLinks(card) {
 
 function renderSheet(card, mode, loading) {
   const owned = mode === 'add' ? store.get(itemKey(card)) : null;
-  const lines = [
-    [GAMES[card.g], card.set, card.num && '#' + card.num, card.g !== 'y' && card.lang && card.lang.toUpperCase()].filter(Boolean).join(' · '),
-    card.alt,
-  ].filter(Boolean);
-  const prices = [card.eur != null && 'Cardmarket ≈ ' + money(card.eur, 'EUR'), card.usd != null && 'TCGplayer ≈ ' + money(card.usd, 'USD')].filter(Boolean);
-  if (settings.cur !== 'EUR') prices.reverse(); // primero, la fuente que se usa para el valor
+  // cur: la carta tal como se guardará. En Yu-Gi-Oh! cambia al elegir edición.
+  let cur = card;
+  const info = h('p', { class: 'muted' });
+  const priceP = h('p', { class: 'prices' });
+  const links = h('ul', {});
+  const paint = () => {
+    const c = cur;
+    info.textContent = [GAMES[c.g], c.set, c.num && '#' + c.num, c.g !== 'y' && c.lang && c.lang.toUpperCase()].filter(Boolean).join(' · ');
+    const prices = [c.eur != null && 'Cardmarket ≈ ' + money(c.eur, 'EUR'), c.usd != null && 'TCGplayer ≈ ' + money(c.usd, 'USD')].filter(Boolean);
+    if (settings.cur !== 'EUR') prices.reverse(); // primero, la fuente que se usa para el valor
+    priceP.textContent = loading ? 'Cargando datos y precio…' : (prices.join('  ·  ') || 'Sin precio de mercado disponible');
+    links.replaceChildren(...priceLinks(c).map(([name, url, note]) => h('li', {},
+      h('a', { href: url, target: '_blank', rel: 'noopener', text: name }), h('span', { class: 'muted', text: ' ' + note }))));
+  };
+  paint();
 
   const body = h('div', { class: 'sheet-body' },
     h('button', { class: 'close', type: 'button', 'aria-label': 'Cerrar', text: '×', onclick: () => sheet.close() }),
@@ -146,13 +159,13 @@ function renderSheet(card, mode, loading) {
       ? h('img', { class: 'big', src: card.imgLarge || card.img, alt: card.name })
       : h('div', { class: 'noimg big', text: 'Sin imagen' }),
     h('h2', { text: card.name }),
-    lines.map(t => h('p', { class: 'muted', text: t })),
-    h('p', { class: 'prices', text: loading ? 'Cargando datos y precio…' : (prices.join('  ·  ') || 'Sin precio de mercado disponible') }),
+    info,
+    card.alt && h('p', { class: 'muted', text: card.alt }),
+    priceP,
     card.url && card.url.startsWith('https://') && h('a', { href: card.url, target: '_blank', rel: 'noopener', text: 'Ver ficha completa' }),
     h('details', { class: 'compare' },
       h('summary', { text: 'Comparar precio en otras webs' }),
-      h('ul', {}, priceLinks(card).map(([name, url, note]) => h('li', {},
-        h('a', { href: url, target: '_blank', rel: 'noopener', text: name }), h('span', { class: 'muted', text: ' ' + note })))),
+      links,
       h('p', { class: 'muted', text: 'El valor de la app es orientativo y no tiene en cuenta el estado ni si la carta está graduada.' })));
 
   if (mode === 'view') {
@@ -194,11 +207,25 @@ function renderSheet(card, mode, loading) {
     };
     cond.addEventListener('change', syncSome);
 
+    // Yu-Gi-Oh!: la edición decide el precio. Sin elegir, vale el general de la carta.
+    let edField = null;
+    if (card.g === 'y' && card.sets && card.sets.length) {
+      const sets = card.sets.slice().sort((a, b) => a.code.localeCompare(b.code));
+      const ed = h('select', {},
+        h('option', { value: '', text: 'Sin elegir (precio general de la carta)' }),
+        sets.map((s, i) => h('option', { value: String(i), text: [s.code, s.name, s.rar].filter(Boolean).join(' · ') + (s.usd != null ? ' — ' + money(s.usd, 'USD') : '') })));
+      const at = sets.findIndex(s => s.code === card.num && s.rar === (card.rar || ''));
+      ed.value = at >= 0 ? String(at) : '';
+      ed.addEventListener('change', () => { cur = api.ygoEdition(cur, ed.value === '' ? null : sets[Number(ed.value)]); paint(); });
+      edField = h('label', { class: 'field' }, 'Edición (' + sets.length + ')', ed);
+    }
+
     const values = () => ({
-      ...card, brief: undefined, qty, cond: cond.value, st: Number(st.value),
+      ...cur, brief: undefined, qty, cond: cond.value, st: Number(st.value),
       ask: Number(st.value) >= 2 ? parseFloat(ask.value) || null : null, askCur: settings.cur,
     });
 
+    if (edField) body.append(edField);
     body.append(
       h('div', { class: 'field' }, 'Cantidad',
         h('div', { class: 'stepper' },
@@ -440,12 +467,30 @@ function indexImage(g, meta) {
   return ''; // Yu-Gi-Oh!: su servicio de imágenes no deja compararlas desde la web
 }
 
+// Trozo de una carta de Yu-Gi-Oh! donde va el código de edición, ampliado para
+// que se lea: bajo el dibujo, a la derecha (a la izquierda en las Péndulo).
+// r: dónde está la carta, en fracciones de la imagen.
+function codeStrip(canvas, r, left) {
+  const sx = (r.x + r.w * (left ? 0.04 : 0.48)) * canvas.width;
+  const sy = (r.y + r.h * 0.68) * canvas.height;
+  const sw = r.w * 0.48 * canvas.width;
+  const sh = r.h * 0.12 * canvas.height;
+  if (sw < 40 || sh < 6) return null;
+  const strip = document.createElement('canvas');
+  strip.width = 1000;
+  strip.height = Math.round(1000 * sh / sw);
+  const ctx = strip.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, strip.width, strip.height);
+  return strip;
+}
+
 async function fullCard(c) {
   if (c.g === 'p') {
     if (c.lang === 'ja') return api.pkDetail(c.id, 'ja');
     return (await api.pkDetail(c.id, settings.pkLang).catch(() => null)) || api.pkDetail(c.id, 'en');
   }
-  return (await api.fetchByIds(c.g, [{ id: c.id }]))[0];
+  return (await api.fetchByIds(c.g, [{ id: c.id, art: c.art }], true))[0];
 }
 
 // Busca lo capturado en el índice de todas las cartas. Devuelve { card, exact,
@@ -455,7 +500,7 @@ async function identifyByImage(canvas, guideCanvas) {
   const skip = c => auto.rejected.has(keyOf({ g: c.g, id: c.id, lang: c.lang || settings.pkLang }));
   const found = findCards(canvas, indexGames(), 12);
   if (!found.length) return null;
-  const cands = found.map(f => ({ g: INDEX_GAME[f.g] || f.g, lang: INDEX_LANG[f.g] || '', en: f.g === 's' ? f.meta[3] || '' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
+  const cands = found.map(f => ({ g: INDEX_GAME[f.g] || f.g, lang: INDEX_LANG[f.g] || '', en: f.g === 's' ? f.meta[3] || '' : '', art: f.g === 'y' ? f.meta[2] || '' : '', id: f.meta[0], name: f.meta[1], num: f.g === 'y' ? '' : f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
   // Si la que más se parece es la que se acaba de descartar, no se propone
   // otra por imagen (saldría una parecida equivocada): se pasa a leer el nombre.
   if (skip(cands[0])) return null;
@@ -560,7 +605,22 @@ async function identifyByImage(canvas, guideCanvas) {
   const gd = canvas.guide;
   const r = pick.rect;
   const rect = gd ? { x: (r.x - gd.x) / gd.w, y: (r.y - gd.y) / gd.h, w: r.w / gd.w, h: r.h / gd.h } : r;
-  return { card: quick, exact, rect, full: fullCard(q).catch(() => null) };
+  let full = fullCard(q);
+  if (q.g === 'y') {
+    quick.art = q.art || '';
+    // La edición va impresa bajo el dibujo («MAGO-EN002»). Se recorta ya esa
+    // franja (la imagen de la cámara cambia) y se lee mientras llega la ficha.
+    const strips = auto.engine ? [codeStrip(canvas, pick.rect, false), codeStrip(canvas, pick.rect, true)].filter(Boolean) : [];
+    full = full.then(async fc => {
+      if (!fc || fc.num || fc.sets.length < 2) return fc;
+      for (const strip of strips) {
+        const s = api.ygoSetByCode(fc, await readStrip(strip));
+        if (s) return api.ygoEdition(fc, s);
+      }
+      return fc;
+    });
+  }
+  return { card: quick, exact, rect, full: full.catch(() => null) };
 }
 
 async function identify(r, found, canvas) {
@@ -743,6 +803,9 @@ function propose(hit) {
       if (auto.confirm !== hit) return;
       $('.live-price', el).textContent = (fc && priceText(fc)) || '—';
       if (fc) { $('.confirm-sub', el).textContent = subOf(fc); $('strong', el).textContent = fc.name; }
+      // De Yu-Gi-Oh! el índice no trae imagen: llega con la ficha.
+      const blank = $('.noimg', el);
+      if (fc && fc.img && blank) blank.replaceWith(h('img', { src: fc.img, alt: '', draggable: false }));
     });
   }
 

@@ -12,7 +12,8 @@ const K_RATES = 'tcg.rates.v1';
 
 // Idiomas de carta de Pokémon que se distinguen (cada uno tiene su ficha y su precio).
 export const pkLangOf = l => (l === 'es' || l === 'ja' ? l : 'en');
-export const keyOf = it => it.g + ':' + it.id + ':' + (it.g === 'p' ? pkLangOf(it.lang) : '');
+// En Yu-Gi-Oh! cada edición (código y rareza) es una carta distinta y vale distinto.
+export const keyOf = it => it.g + ':' + it.id + ':' + (it.g === 'p' ? pkLangOf(it.lang) : it.g === 'y' && it.num ? it.num + '/' + (it.rar || '') : '');
 
 // Cada entrada de la colección es una carta en un estado concreto: dos copias
 // de la misma carta con estados distintos son dos entradas.
@@ -32,6 +33,7 @@ export function sanitizeItem(o) {
   return {
     g: o.g, id, lang: str(o.lang, 5) || 'en',
     name: str(o.name, 120) || id, alt: str(o.alt, 120), set: str(o.set, 120), num: str(o.num, 20),
+    rar: o.g === 'y' ? str(o.rar, 40) : '', art: o.g === 'y' && /^\d{1,12}$/.test(o.art) ? o.art : '', // edición e ilustración (Yu-Gi-Oh!)
     img: https(o.img), imgLarge: https(o.imgLarge), url: https(o.url),
     eur: num(o.eur), usd: num(o.usd),
     qty, cond: COND.includes(o.cond) ? o.cond : 'Near Mint', st, ask: num(o.ask),

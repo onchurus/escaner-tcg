@@ -293,6 +293,15 @@ export async function readNumber(card, foot = 1) {
   return { num: '', total: '' };
 }
 
+// Texto de un recorte pequeño (el código de edición de Yu-Gi-Oh!). strip:
+// canvas ya recortado. Devuelve las líneas leídas unidas por espacios.
+export async function readStrip(strip) {
+  try {
+    const engine = await getEngine();
+    return (await recognize(engine, await detect(engine, strip))).map(l => l.text).join(' ');
+  } catch { return ''; }
+}
+
 // Devuelve { name, lang, num, total }.
 export async function readCard(card, onStatus) {
   if (onStatus) onStatus('Preparando el lector (la primera vez descarga unos 13 MB)…');

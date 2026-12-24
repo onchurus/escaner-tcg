@@ -177,22 +177,65 @@ export async function pkDetail(id, lang) {
 
 /* ---------- Yu-Gi-Oh!: YGOPRODeck ---------- */
 
-function ygoCard(c) {
-  const im = (c.card_images && c.card_images[0]) || {};
+// Una carta sale en muchas ediciones y cada una vale distinto. La carta trae la
+// lista (sets) y, mientras no se elige una, el precio general de la carta, que
+// es el de sus ediciones baratas. ref: { art, num, rar } elige ilustración y edición.
+function ygoCard(c, ref = {}, auto = false) {
+  const ims = c.card_images || [];
+  const im = ims.find(i => String(i.id) === String(ref.art)) || ims[0] || {};
   const p = (c.card_prices && c.card_prices[0]) || {};
-  return {
-    g: 'y', id: String(c.id), lang: 'en', name: c.name || '', alt: '',
-    set: c.humanReadableCardType || c.type || '', num: '',
+  const seen = new Set();
+  const sets = (c.card_sets || [])
+    .map(s => ({ code: String(s.set_code || ''), name: s.set_name || '', rar: s.set_rarity || '', usd: price(s.set_price) }))
+    .filter(s => s.code && !seen.has(s.code + '|' + s.rar) && seen.add(s.code + '|' + s.rar));
+  const base = { set: sets.length > 1 ? 'Edición sin elegir' : c.humanReadableCardType || c.type || '', eur: price(p.cardmarket_price), usd: price(p.tcgplayer_price) };
+  const card = {
+    g: 'y', id: String(ref.id || c.id), lang: 'en', name: c.name || '', alt: '',
+    set: base.set, num: '', rar: '', art: ref.art && String(im.id) === String(ref.art) ? String(ref.art) : '',
     img: im.image_url_small || '', imgLarge: im.image_url || '',
-    eur: price(p.cardmarket_price), usd: price(p.tcgplayer_price),
-    url: c.ygoprodeck_url || '',
+    eur: base.eur, usd: base.usd,
+    url: c.ygoprodeck_url || '', sets, base,
   };
+  const chosen = ref.num
+    ? sets.find(s => s.code === ref.num && s.rar === (ref.rar || '')) || sets.find(s => s.code === ref.num)
+    : auto && sets.length === 1 ? sets[0] : null;
+  return chosen ? ygoEdition(card, chosen) : card;
+}
+
+// La misma carta en la edición s (una de card.sets), o sin edición si s falta.
+export function ygoEdition(card, s) {
+  const base = card.base || { set: '', eur: card.eur, usd: card.usd };
+  if (!s) return { ...card, set: base.set, num: '', rar: '', eur: base.eur, usd: base.usd };
+  // El precio de una edición viene solo en dólares (TCGplayer).
+  return { ...card, set: [s.name, s.rar].filter(Boolean).join(' · '), num: s.code, rar: s.rar, eur: null, usd: s.usd };
+}
+
+// Edición que corresponde al código impreso en la carta («MAGO-EN002»), leído
+// con posibles confusiones entre O y 0. Si el código exacto no está en la lista
+// (solo trae los ingleses), vale el de otra región: «LDK2-SPK01» es «LDK2-ENK01».
+// Con varias rarezas del mismo código, la más barata.
+export function ygoSetByCode(card, text) {
+  const flat = t => String(t).toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1');
+  const m = flat(text).match(/([A-Z0-9]{2,5})\s*-\s*([A-Z0-9]{3,5})(?![A-Z0-9])/);
+  if (!m || !card.sets) return null;
+  const parts = card.sets.map(s => ({ s, k: flat(s.code).match(/^([A-Z0-9]+)-([A-Z0-9]+)$/) })).filter(x => x.k && x.k[1] === m[1]);
+  const cheapest = list => list.map(x => x.s).sort((a, b) => (a.usd ?? 1e9) - (b.usd ?? 1e9))[0] || null;
+  return cheapest(parts.filter(x => x.k[2] === m[2])) || cheapest(parts.filter(x => x.k[2].slice(-3) === m[2].slice(-3)));
+}
+
+async function ygoRaw(params) {
+  try {
+    return (await getJSON(YGO + '?' + params)).data || [];
+  } catch (e) {
+    if (e.status === 400) return []; // "sin resultados" en esta API
+    throw e;
+  }
 }
 
 async function ygoQuery(params) {
   try {
     const d = await getJSON(YGO + '?' + params);
-    return (d.data || []).map(ygoCard);
+    return (d.data || []).map(c => ygoCard(c, {}, true));
   } catch (e) {
     if (e.status === 400) return []; // "sin resultados" en esta API
     throw e;
@@ -205,11 +248,23 @@ function ygoSearch(text) {
   return ygoQuery('fname=' + encodeURIComponent(q) + '&num=40&offset=0');
 }
 
-async function ygoByIds(refs) {
+// Una carta por cada referencia distinta (misma carta en dos ediciones = dos).
+async function ygoByIds(refs, auto) {
+  // Pedida por el número de una ilustración alternativa, la API devuelve la
+  // misma carta con esa imagen (y ese número como id).
+  const ask = r => String(r.art || r.id);
+  const ids = [...new Set(refs.map(ask))];
+  const raw = new Map();
+  for (let i = 0; i < ids.length; i += 40) {
+    for (const c of await ygoRaw('id=' + encodeURIComponent(ids.slice(i, i + 40).join(',')))) raw.set(String(c.id), c);
+  }
+  const seen = new Set();
   const out = [];
-  for (let i = 0; i < refs.length; i += 40) {
-    const ids = refs.slice(i, i + 40).map(r => r.id).join(',');
-    out.push(...await ygoQuery('id=' + encodeURIComponent(ids)));
+  for (const r of refs) {
+    const k = [r.id, r.num || '', r.rar || '', r.art || ''].join('|');
+    if (seen.has(k) || !raw.has(ask(r))) continue;
+    seen.add(k);
+    out.push(ygoCard(raw.get(ask(r)), r, auto));
   }
   return out;
 }
@@ -224,10 +279,11 @@ export function search(g, text, opts = {}) {
 }
 
 // refs: [{ id, lang }] → cartas completas (las que no existan se omiten).
-export async function fetchByIds(g, refs) {
+// auto: en Yu-Gi-Oh!, si la carta solo tiene una edición, se da por elegida.
+export async function fetchByIds(g, refs, auto = false) {
   if (!refs.length) return [];
   if (g === 'm') return mtgByIds(refs);
-  if (g === 'y') return ygoByIds(refs);
+  if (g === 'y') return ygoByIds(refs, auto);
   if (g === 'p') return (await pool(refs, 6, r => pkDetail(r.id, r.lang))).filter(Boolean);
   return [];
 }

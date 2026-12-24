@@ -94,7 +94,9 @@ def export(con, out: Path, force=False, only=None):
     plans = {
         "p": (base + "tcg = 'pokemon' AND language = 'en'", lambda r: [r[0], r[1], r[2], tcgdex_route(r[3], "en")]),
         "j": (base + "tcg = 'pokemon' AND language = 'ja'", lambda r: [r[0], r[1], r[2], tcgdex_route(r[3], "ja")]),
-        "y": (base + "tcg = 'yugioh'", lambda r: [r[0], r[1]]),
+        # Yu-Gi-Oh!: [carta, nombre] y, en las ilustraciones alternativas, la imagen.
+        "y": (base + "tcg = 'yugioh'",
+              lambda r: [r[4] or r[0], r[1]] + ([r[0]] if r[4] and r[4] != r[0] else [])),
         # Magic: una carta por ilustración, en inglés.
         "m": (base + "tcg = 'mtg' AND language = 'en' ORDER BY art_id", lambda r: [r[0], r[1], r[2]]),
         # Magic en español: todas las ediciones, para acertar también la edición.

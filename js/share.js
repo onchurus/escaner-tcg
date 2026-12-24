@@ -43,7 +43,8 @@ export async function encodeShare(profile, items) {
     n: profile.name || '',
     c: profile.contact || '',
     m: profile.cur || 'EUR', // moneda de los precios pedidos
-    i: items.map(it => [it.g, it.id, it.g === 'p' ? pkLangOf(it.lang) : 0,
+    // Tercer dato: idioma en Pokémon; en Yu-Gi-Oh!, «código|rareza|ilustración».
+    i: items.map(it => [it.g, it.id, it.g === 'p' ? pkLangOf(it.lang) : it.g === 'y' && (it.num || it.art) ? [it.num || '', it.rar || '', it.art || ''].join('|') : 0,
       it.qty, it.st, it.ask || 0, Math.max(0, COND.indexOf(it.cond))]),
   };
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
@@ -71,8 +72,10 @@ export async function decodeShare(code) {
     if (!Object.hasOwn(GAMES, g) || typeof id !== 'string' || !id || id.length > 64) continue;
     if (g === 'y' && !/^\d+$/.test(id)) continue;
     if (g === 'm' && !/^[0-9a-f-]{36}$/.test(id)) continue;
+    const ed = g === 'y' && typeof lang === 'string' && lang.length <= 80 ? lang.split('|') : [];
     items.push({
-      g, id, lang: pkLangOf(lang),
+      g, id, lang: g === 'y' ? 'en' : pkLangOf(lang),
+      num: (ed[0] || '').slice(0, 20), rar: (ed[1] || '').slice(0, 40), art: /^\d{1,12}$/.test(ed[2] || '') ? ed[2] : '',
       qty: Math.min(999, Math.max(1, Math.floor(Number(qty)) || 1)),
       st: [0, 1, 2, 3].includes(st) ? st : 0,
       ask: typeof ask === 'number' && isFinite(ask) && ask > 0 && ask < 1e7 ? Math.round(ask * 100) / 100 : null,
