@@ -108,7 +108,7 @@ def iter_bulk(path: Path):
                     continue
 
 
-def fetch_mtg(con, http, bulk_type="default_cards", paper_only=True, keep_file=None):
+def fetch_mtg(con, http, bulk_type="default_cards", paper_only=True, keep_file=None, langs=None):
     r = http.get(SCRYFALL_BULK, timeout=60)
     r.raise_for_status()
     entry = next((b for b in r.json()["data"] if b["type"] == bulk_type), None)
@@ -126,8 +126,13 @@ def fetch_mtg(con, http, bulk_type="default_cards", paper_only=True, keep_file=N
     for c in tqdm(iter_bulk(tmp), desc="Magic", unit="carta"):
         if paper_only and "paper" not in (c.get("games") or []):
             continue
+        if langs and c.get("lang") not in langs:
+            continue
         faces = c.get("card_faces") or []
         uris = c.get("image_uris") or (faces[0].get("image_uris") if faces else None) or {}
+        # Sin escaneo propio Scryfall sirve un cartel de relleno: no vale como imagen.
+        if c.get("image_status") in ("missing", "placeholder"):
+            uris = {}
         art = c.get("illustration_id") or (faces[0].get("illustration_id") if faces else "") or ""
         rows.append(row(
             "mtg", c.get("id"), c.get("printed_name") or c.get("name"),
@@ -170,6 +175,7 @@ def main():
     ap.add_argument("--tcg", nargs="+", choices=["pokemon", "mtg", "yugioh"], default=["pokemon", "mtg", "yugioh"])
     ap.add_argument("--pokemon-langs", nargs="+", default=["en", "es", "ja"], help="idiomas de TCGdex")
     ap.add_argument("--mtg-bulk", default="default_cards", help="default_cards, oracle_cards, unique_artwork o all_cards")
+    ap.add_argument("--mtg-langs", nargs="+", help="guardar solo estos idiomas de Magic (en, es…)")
     ap.add_argument("--mtg-digital", action="store_true", help="incluir también cartas solo digitales")
     ap.add_argument("--mtg-keep", help="guardar aquí el archivo de Scryfall en vez de borrarlo")
     args = ap.parse_args()
@@ -178,7 +184,7 @@ def main():
     failed = []
     steps = {
         "pokemon": lambda: fetch_pokemon(con, http, args.pokemon_langs),
-        "mtg": lambda: fetch_mtg(con, http, args.mtg_bulk, not args.mtg_digital, args.mtg_keep),
+        "mtg": lambda: fetch_mtg(con, http, args.mtg_bulk, not args.mtg_digital, args.mtg_keep, args.mtg_langs),
         "yugioh": lambda: fetch_yugioh(con, http),
     }
     for tcg in args.tcg:

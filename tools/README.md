@@ -26,5 +26,7 @@ Notas:
   un solo juego.
 - `--export` no sobrescribe un índice si el nuevo sale con menos del 90 % de
   las cartas (imágenes a medio descargar), salvo con `--force`.
+- Magic en español (índice `s`): `fetch_data.py --tcg mtg --mtg-bulk all_cards --mtg-langs en es`,
+  `download_images.py --tcg mtg --lang es` y `build_index.py --export data --only s`.
 - La huella de color es la misma que calcula `js/match.js`; si cambias una,
   cambia la otra.

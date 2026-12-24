@@ -37,9 +37,11 @@ let rates = store.rates() || { USD: 1.07, MXN: 21.4, t: 0 }; // valores de reser
 const perEur = cur => (cur === 'EUR' ? 1 : rates[cur]);
 const convert = (amount, from, to) => (amount * perEur(to)) / perEur(from);
 const money = (amount, from = settings.cur) => formats[settings.cur].format(convert(amount, from, settings.cur));
-// Precio de mercado de una carta en la moneda elegida (número o null).
+// Precio de mercado de una carta en la moneda elegida (número o null). En euros
+// manda Cardmarket (mercado europeo); en dólares y pesos, el Market Price de
+// TCGplayer, que sale de ventas reales y es la referencia en América.
 function priceVal(c) {
-  const own = settings.cur === 'USD' ? [c.usd, 'USD', c.eur, 'EUR'] : [c.eur, 'EUR', c.usd, 'USD'];
+  const own = settings.cur === 'EUR' ? [c.eur, 'EUR', c.usd, 'USD'] : [c.usd, 'USD', c.eur, 'EUR'];
   if (own[0] != null) return convert(own[0], own[1], settings.cur);
   if (own[2] != null) return convert(own[2], own[3], settings.cur);
   return null;
@@ -83,7 +85,7 @@ function tile(card, onClick) {
   const pic = card.img
     ? h('img', { src: card.img, alt: '', loading: 'lazy' })
     : h('div', { class: 'noimg', text: 'Sin imagen' });
-  const sub = [card.lang === 'ja' && 'JP', card.set, card.num && '#' + card.num].filter(Boolean).join(' · ');
+  const sub = [card.lang === 'ja' && 'JP', card.g === 'm' && card.lang === 'es' && 'ES', card.set, card.num && '#' + card.num].filter(Boolean).join(' · ');
   const condTag = card.qty && card.cond ? COND_SHORT[card.cond] : '';
   const status = card.st > 0 && STATUS[card.st] + (card.ask && card.st >= 2 ? ' · ' + askText(card) : '');
   return h('button', { class: 'card', type: 'button', onclick: onClick },
@@ -115,6 +117,20 @@ async function openSheet(card, mode) {
   }
 }
 
+// Enlaces para contrastar el precio fuera de la app. Se busca por el nombre en
+// inglés cuando se conoce, que es como lo listan esas tiendas.
+function priceLinks(card) {
+  const q = encodeURIComponent([card.g === 'm' && card.alt ? card.alt : card.name, card.g === 'p' && card.num].filter(Boolean).join(' '));
+  const game = { p: ['pokemon', 'Pokemon', 'pokemon'], m: ['magic', 'Magic', 'mtg'], y: ['yugioh', 'YuGiOh', 'yugioh'] }[card.g];
+  if (!game) return [];
+  return [
+    ['TCGplayer', 'https://www.tcgplayer.com/search/' + game[0] + '/product?q=' + q, 'Referencia principal para cartas sueltas en inglés'],
+    ['PriceCharting', 'https://www.pricecharting.com/search-products?type=prices&q=' + q + '+' + game[2], 'Cartas graduadas (PSA/CGC) e historial'],
+    ['eBay vendidos', 'https://www.ebay.com/sch/i.html?LH_Sold=1&LH_Complete=1&_nkw=' + q + '+' + game[2], 'Ventas reales: mira varias, no una sola'],
+    ['Cardmarket', 'https://www.cardmarket.com/es/' + game[1] + '/Products/Search?searchString=' + q, 'Referencia europea, en euros'],
+  ];
+}
+
 function renderSheet(card, mode, loading) {
   const owned = mode === 'add' ? store.get(itemKey(card)) : null;
   const lines = [
@@ -122,6 +138,7 @@ function renderSheet(card, mode, loading) {
     card.alt,
   ].filter(Boolean);
   const prices = [card.eur != null && 'Cardmarket ≈ ' + money(card.eur, 'EUR'), card.usd != null && 'TCGplayer ≈ ' + money(card.usd, 'USD')].filter(Boolean);
+  if (settings.cur !== 'EUR') prices.reverse(); // primero, la fuente que se usa para el valor
 
   const body = h('div', { class: 'sheet-body' },
     h('button', { class: 'close', type: 'button', 'aria-label': 'Cerrar', text: '×', onclick: () => sheet.close() }),
@@ -131,7 +148,12 @@ function renderSheet(card, mode, loading) {
     h('h2', { text: card.name }),
     lines.map(t => h('p', { class: 'muted', text: t })),
     h('p', { class: 'prices', text: loading ? 'Cargando datos y precio…' : (prices.join('  ·  ') || 'Sin precio de mercado disponible') }),
-    card.url && card.url.startsWith('https://') && h('a', { href: card.url, target: '_blank', rel: 'noopener', text: 'Ver ficha completa' }));
+    card.url && card.url.startsWith('https://') && h('a', { href: card.url, target: '_blank', rel: 'noopener', text: 'Ver ficha completa' }),
+    h('details', { class: 'compare' },
+      h('summary', { text: 'Comparar precio en otras webs' }),
+      h('ul', {}, priceLinks(card).map(([name, url, note]) => h('li', {},
+        h('a', { href: url, target: '_blank', rel: 'noopener', text: name }), h('span', { class: 'muted', text: ' ' + note })))),
+      h('p', { class: 'muted', text: 'El valor de la app es orientativo y no tiene en cuenta el estado ni si la carta está graduada.' })));
 
   if (mode === 'view') {
     body.append(h('dl', { class: 'facts' },
@@ -403,15 +425,18 @@ const imagePool = list => list.filter(c => c.img && c.g !== 'y').slice(0, 60);
 
 /* ---------- reconocimiento por imagen, sin leer texto ---------- */
 
-// 'j' es el índice de cartas de Pokémon japonesas: va siempre con el de Pokémon.
-const indexGames = () => (settings.game === 'auto' ? ['p', 'j', 'y', 'm'] : settings.game === 'p' ? ['p', 'j'] : [settings.game]);
-const INDEX_NAMES = { p: 'Pokémon', j: 'Pokémon japonés', y: 'Yu-Gi-Oh!', m: 'Magic' };
+// 'j' es el índice de cartas de Pokémon japonesas y va siempre con el de
+// Pokémon; 's' es el de Magic en español y va con el de Magic.
+const indexGames = () => (settings.game === 'auto' ? ['p', 'j', 'y', 'm', 's'] : settings.game === 'p' ? ['p', 'j'] : settings.game === 'm' ? ['m', 's'] : [settings.game]);
+const INDEX_NAMES = { p: 'Pokémon', j: 'Pokémon japonés', y: 'Yu-Gi-Oh!', m: 'Magic', s: 'Magic en español' };
+const INDEX_GAME = { j: 'p', s: 'm' };
+const INDEX_LANG = { j: 'ja', s: 'es' };
 
 function indexImage(g, meta) {
   const id = meta[0];
   if (g === 'p') return 'https://assets.tcgdex.net/en/' + meta[3] + '/low.webp';
   if (g === 'j') return 'https://assets.tcgdex.net/ja/' + meta[3] + '/low.webp';
-  if (g === 'm') return 'https://cards.scryfall.io/small/front/' + id[0] + '/' + id[1] + '/' + id + '.jpg';
+  if (g === 'm' || g === 's') return 'https://cards.scryfall.io/small/front/' + id[0] + '/' + id[1] + '/' + id + '.jpg';
   return ''; // Yu-Gi-Oh!: su servicio de imágenes no deja compararlas desde la web
 }
 
@@ -430,19 +455,40 @@ async function identifyByImage(canvas, guideCanvas) {
   const skip = c => auto.rejected.has(keyOf({ g: c.g, id: c.id, lang: c.lang || settings.pkLang }));
   const found = findCards(canvas, indexGames(), 12);
   if (!found.length) return null;
-  const cands = found.map(f => ({ g: f.g === 'j' ? 'p' : f.g, lang: f.g === 'j' ? 'ja' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
+  const cands = found.map(f => ({ g: INDEX_GAME[f.g] || f.g, lang: INDEX_LANG[f.g] || '', en: f.g === 's' ? f.meta[3] || '' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
   // Si la que más se parece es la que se acaba de descartar, no se propone
   // otra por imagen (saldría una parecida equivocada): se pasa a leer el nombre.
   if (skip(cands[0])) return null;
+  // Magic: la misma carta en inglés y en español es casi idéntica a esta
+  // escala, así que la imagen no dice el idioma. Lo decide el nombre leído, y
+  // las del otro idioma dejan de competir.
+  let unsure = false;
+  const first = cands[0];
+  if (first.g === 'm' && first.coarse >= 0.8) {
+    const enName = norm(first.lang === 'es' ? first.en : first.name);
+    const pair = c => c.g === 'm' && first.coarse - c.coarse < 0.06 && enName && norm(c.lang === 'es' ? c.en : c.name) === enName;
+    const es = cands.filter(c => pair(c) && c.lang === 'es');
+    const en = cands.filter(c => pair(c) && c.lang !== 'es');
+    if (es.length && en.length) {
+      const r = auto.engine && guideCanvas ? await readName(guideCanvas).catch(() => null) : null;
+      const read = r && r.name ? api.words(norm(r.name)).filter(w => w.length >= 4) : [];
+      const hits = c => read.filter(w => norm(c.name).includes(w)).length;
+      const lang = hits(es[0]) > hits(en[0]) ? 'es' : hits(en[0]) > hits(es[0]) ? 'en' : '';
+      unsure = !lang; // sin lectura clara se propone la más parecida, sin confirmar
+      const drop = new Set(lang === 'es' || (!lang && first.lang === 'es') ? en : es);
+      cands.splice(0, cands.length, ...cands.filter(c => !drop.has(c)));
+    }
+  }
   cands.splice(8);
   // Se afina comparando con la imagen de cada candidata, a más detalle. Las de
   // Yu-Gi-Oh! no tienen imagen comparable: solo valen si ganan de sobra en la
   // primera pasada.
   const clear = (list, min) => {
     if (!list.length || list[0].score < min) return false;
-    // La misma carta en japonés tiene otro nombre pero el mismo dibujo: solo
-    // cuenta como rival si queda tan cerca que el idioma no está claro.
-    const twin = x => x.card.g === 'p' && list[0].card.g === 'p' && (x.card.lang === 'ja') !== (list[0].card.lang === 'ja');
+    // La misma carta en otro idioma (Pokémon japonés, Magic español) tiene otro
+    // nombre pero el mismo dibujo: solo cuenta como rival si queda tan cerca
+    // que el idioma no está claro.
+    const twin = x => x.card.g === list[0].card.g && x.card.g !== 'y' && (x.card.lang || '') !== (list[0].card.lang || '');
     const other = list.find(x => norm(x.card.name) !== norm(list[0].card.name) && !(twin(x) && list[0].score - x.score >= 0.05));
     const gap = other ? list[0].score - other.score : 1;
     // Con un parecido casi perfecto basta menos distancia a la siguiente.
@@ -494,9 +540,9 @@ async function identifyByImage(canvas, guideCanvas) {
 
   // Reediciones con la misma ilustración: decide el número de coleccionista.
   let pick = top;
-  let exact = top.card.g !== 'm'; // de Magic el índice guarda una edición por ilustración
+  let exact = top.card.g !== 'm' || top.card.lang === 'es'; // de Magic en inglés el índice guarda una edición por ilustración
   const ties = scored.filter(x => x.card.g === top.card.g && norm(x.card.name) === norm(top.card.name) && top.score - x.score < 0.05);
-  if (foreign) exact = false; // es la edición equivalente, no la del idioma de la carta
+  if (foreign || unsure) exact = false; // es la edición equivalente, no la del idioma de la carta
   else if (ties.length > 1) {
     const n = await readNumber(canvas, Math.min(1, top.rect.y + top.rect.h * 0.98));
     const byNum = n.num && ties.find(x => parseInt(x.card.num, 10) === parseInt(n.num, 10));
@@ -507,7 +553,7 @@ async function identifyByImage(canvas, guideCanvas) {
   // el precio se piden a la vez y se rellenan al llegar.
   const q = pick.card;
   const quick = {
-    g: q.g, id: q.id, lang: q.lang || (q.g === 'p' ? settings.pkLang : 'en'), name: q.name, alt: '', set: '', num: q.num || '',
+    g: q.g, id: q.id, lang: q.lang || (q.g === 'p' ? settings.pkLang : 'en'), name: q.name, alt: q.en || '', set: '', num: q.num || '',
     img: q.img, imgLarge: '', eur: null, usd: null, url: '',
   };
   // El contorno se dibuja respecto al marco, no a toda la imagen.

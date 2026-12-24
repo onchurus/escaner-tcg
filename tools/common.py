@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS cards (
 );
 CREATE INDEX IF NOT EXISTS cards_tcg ON cards (tcg, language);
 CREATE INDEX IF NOT EXISTS cards_name ON cards (name);
+CREATE INDEX IF NOT EXISTS cards_print ON cards (tcg, language, set_code, collector_number);
 """
 
 # La consola de Windows no siempre es UTF-8: que un nombre japonés no corte el programa.

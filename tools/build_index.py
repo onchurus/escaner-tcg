@@ -88,7 +88,7 @@ def tcgdex_route(url, lang):
     return url.replace(f"https://assets.tcgdex.net/{lang}/", "").replace("/low.webp", "")
 
 
-def export(con, out: Path, force=False):
+def export(con, out: Path, force=False, only=None):
     out.mkdir(parents=True, exist_ok=True)
     base = "SELECT card_id, name, collector_number, image_url, art_id, descriptor FROM cards WHERE descriptor IS NOT NULL AND "
     plans = {
@@ -97,8 +97,18 @@ def export(con, out: Path, force=False):
         "y": (base + "tcg = 'yugioh'", lambda r: [r[0], r[1]]),
         # Magic: una carta por ilustración, en inglés.
         "m": (base + "tcg = 'mtg' AND language = 'en' ORDER BY art_id", lambda r: [r[0], r[1], r[2]]),
+        # Magic en español: todas las ediciones, para acertar también la edición.
+        # El cuarto dato es el nombre en inglés (misma edición y número), para
+        # emparejarla con su gemela inglesa.
+        "s": ("SELECT c.card_id, c.name, c.collector_number, c.image_url, c.art_id, c.descriptor, "
+              "COALESCE((SELECT e.name FROM cards e WHERE e.tcg = 'mtg' AND e.language = 'en' "
+              "AND e.set_code = c.set_code AND e.collector_number = c.collector_number LIMIT 1), '') "
+              "FROM cards c WHERE c.descriptor IS NOT NULL AND c.tcg = 'mtg' AND c.language = 'es'",
+              lambda r: [r[0], r[1], r[2], r[6]]),
     }
     for key, (sql, meta) in plans.items():
+        if only and key not in only:
+            continue
         rows = con.execute(sql).fetchall()
         if key == "m":
             seen, unique = set(), []
@@ -149,7 +159,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default=str(DEFAULT_DB))
     ap.add_argument("--redo", action="store_true", help="recalcular también las huellas ya guardadas")
-    ap.add_argument("--export", metavar="CARPETA", help="escribir el índice de la web (p, j, y, m) en esta carpeta")
+    ap.add_argument("--export", metavar="CARPETA", help="escribir el índice de la web (p, j, y, m, s) en esta carpeta")
+    ap.add_argument("--only", nargs="+", metavar="CLAVE", help="exportar solo estos índices (p, j, y, m, s)")
     ap.add_argument("--force", action="store_true", help="exportar aunque salgan menos cartas que en el índice actual")
     ap.add_argument("--find", metavar="IMAGEN", help="buscar esta imagen en la base de datos")
     args = ap.parse_args()
@@ -159,7 +170,7 @@ def main():
     else:
         compute(con, args.redo)
         if args.export:
-            export(con, Path(args.export), args.force)
+            export(con, Path(args.export), args.force, args.only)
     con.close()
 
 
