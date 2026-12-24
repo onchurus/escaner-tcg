@@ -1,0 +1,30 @@
+# Pipeline de datos (local)
+
+Construye en tu PC la base de datos de cartas y las huellas que usa el escáner.
+No forma parte de la web: `tcg_database.db` e `images/` están en `.gitignore`.
+
+```
+pip install -r tools/requirements.txt
+python tools/fetch_data.py                    # 1. catálogos → tcg_database.db
+python tools/download_images.py               # 2. imágenes → images/{tcg}/{set}/{id}
+python tools/build_index.py --export data     # 3. huellas + índice de la web
+```
+
+Cada paso admite `--help`. Los tres son reanudables: lo ya hecho no se repite.
+
+| Paso | Qué hace | Opciones útiles |
+|---|---|---|
+| `fetch_data.py` | Pokémon (TCGdex), Magic (Scryfall, archivo masivo en streaming) y Yu-Gi-Oh! (YGOPRODeck) a una tabla `cards` | `--tcg`, `--pokemon-langs en es ja`, `--mtg-bulk all_cards` |
+| `download_images.py` | Descarga asíncrona con límite por servicio | `--tcg`, `--lang`, `--limit`, `--concurrency` |
+| `build_index.py` | pHash de 64 bits y huella de color 8×11×3 por imagen; exporta `data/*.idx` | `--export`, `--find foto.jpg`, `--redo`, `--force` |
+
+Notas:
+
+- `default_cards` de Scryfall es casi todo inglés. Para todas las cartas en
+  español y otros idiomas usa `--mtg-bulk all_cards` (219 MB comprimido).
+- El catálogo completo son más de 150.000 imágenes. Empieza con `--limit` o con
+  un solo juego.
+- `--export` no sobrescribe un índice si el nuevo sale con menos del 90 % de
+  las cartas (imágenes a medio descargar), salvo con `--force`.
+- La huella de color es la misma que calcula `js/match.js`; si cambias una,
+  cambia la otra.

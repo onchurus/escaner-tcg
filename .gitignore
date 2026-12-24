@@ -1,0 +1,6 @@
+# Pipeline local (tools/): nada de esto se publica
+tcg_database.db*
+images/
+__pycache__/
+*.pyc
+_test/
