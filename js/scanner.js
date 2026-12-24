@@ -93,7 +93,7 @@ export class Scanner {
   // Devuelve lo que cae dentro del marco guía (el vídeo usa object-fit: cover).
   // Primero se copia el fotograma entero y luego se recorta esa copia: en iPhone,
   // recortar directamente del vídeo devuelve una zona distinta de la que se ve.
-  capture() {
+  capture(wide = false) {
     const v = this.video;
     const vw = v.videoWidth;
     const vh = v.videoHeight;
@@ -113,6 +113,16 @@ export class Scanner {
     const sy = (g.top - box.top + offY) / scale;
     const sw = g.width / scale;
     const sh = g.height / scale;
+    if (wide) {
+      // Toda la zona visible de la cámara; `guide` dice dónde cae el marco dentro.
+      const vx = offX / scale, vy = offY / scale, vw = box.width / scale, vh = box.height / scale;
+      const c = document.createElement('canvas');
+      c.width = Math.round(vw);
+      c.height = Math.round(vh);
+      c.getContext('2d').drawImage(full, vx, vy, vw, vh, 0, 0, c.width, c.height);
+      c.guide = { x: (sx - vx) / vw, y: (sy - vy) / vh, w: sw / vw, h: sh / vh };
+      return c;
+    }
     const c = document.createElement('canvas');
     c.width = Math.round(sw);
     c.height = Math.round(sh);

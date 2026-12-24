@@ -2,7 +2,7 @@ import * as api from './api.js';
 import { store, keyOf, itemKey, sanitizeItem, GAMES, COND, STATUS, CURRENCIES } from './store.js';
 import { encodeShare, decodeShare } from './share.js';
 import { Scanner, cardFromImage, readCard, readName, readNumber, warmUp, sigDiff } from './scanner.js';
-import { matchCards, findCards, loadIndex, indexReady } from './match.js';
+import { matchCards, findCards, findByArt, loadIndex, indexReady } from './match.js';
 
 /* ---------- utilidades ---------- */
 
@@ -441,9 +441,21 @@ async function identifyByImage(canvas) {
   const rough = cands.map(c => ({ card: c, score: c.coarse, rect: c.rect }));
   const sure = cands[0].img && rough[0].score >= 0.88 && clear(rough, 0.88) && (!rough[1] || rough[0].score - rough[1].score >= 0.1);
   let scored = sure ? rough : withImg.length ? await matchCards(canvas, withImg, [withImg[0].rect]).catch(() => []) : [];
-  if (!clear(scored, 0.66)) {
+  if (!clear(scored, 0.74)) {
     scored = rough;
-    if (scored[0].card.g !== 'y' || !clear(scored, 0.85)) return null;
+    if (scored[0].card.g !== 'y' || !clear(scored, 0.85)) scored = null;
+  }
+  // Última opción: solo la ilustración (cartas de Pokémon en otro idioma).
+  let foreign = false;
+  if (!scored) {
+    if (!indexGames().includes('p')) return null;
+    const art = findByArt(canvas, ['p'], 6).map(f => ({
+      card: { g: 'p', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage('p', f.meta), coarse: f.score, rect: f.rect },
+      score: f.score, rect: f.rect,
+    }));
+    if (!clear(art, 0.8) || (() => { const o = art.find(x => norm(x.card.name) !== norm(art[0].card.name)); return o && art[0].score - o.score < 0.07; })()) return null;
+    scored = art;
+    foreign = true;
   }
   const top = scored[0];
 
@@ -451,7 +463,8 @@ async function identifyByImage(canvas) {
   let pick = top;
   let exact = top.card.g !== 'm'; // de Magic el índice guarda una edición por ilustración
   const ties = scored.filter(x => x.card.g === top.card.g && norm(x.card.name) === norm(top.card.name) && top.score - x.score < 0.05);
-  if (ties.length > 1) {
+  if (foreign) exact = false; // es la edición equivalente, no la del idioma de la carta
+  else if (ties.length > 1) {
     const n = await readNumber(canvas, Math.min(1, top.rect.y + top.rect.h * 0.98));
     const byNum = n.num && ties.find(x => parseInt(x.card.num, 10) === parseInt(n.num, 10));
     if (byNum) pick = byNum;
@@ -464,7 +477,11 @@ async function identifyByImage(canvas) {
     g: q.g, id: q.id, lang: q.g === 'p' ? settings.pkLang : 'en', name: q.name, alt: '', set: '', num: q.num || '',
     img: q.img, imgLarge: '', eur: null, usd: null, url: '',
   };
-  return { card: quick, exact, rect: pick.rect, full: fullCard(q).catch(() => null) };
+  // El contorno se dibuja respecto al marco, no a toda la imagen.
+  const gd = canvas.guide;
+  const r = pick.rect;
+  const rect = gd ? { x: (r.x - gd.x) / gd.w, y: (r.y - gd.y) / gd.h, w: r.w / gd.w, h: r.h / gd.h } : r;
+  return { card: quick, exact, rect, full: fullCard(q).catch(() => null) };
 }
 
 async function identify(r, found, canvas) {
@@ -738,7 +755,7 @@ async function autoTick(sig) {
   setScan('read');
   const canvas = scanner.capture();
   if (indexReady(indexGames())) {
-    const byImage = await identifyByImage(canvas).catch(e => { console.warn('imagen:', e); return null; });
+    const byImage = await identifyByImage(scanner.capture(true)).catch(e => { console.warn('imagen:', e); return null; });
     if (!scanner.active || !settings.auto) return;
     // La carta descartada sigue delante: no se vuelve a proponer ni a leer.
     if (byImage && auto.rejected.has(keyOf(byImage.card))) { settle(sig, 1500); setScan('idle'); return; }

@@ -73,7 +73,7 @@ function locate(I, max = 2) {
     return (T[y1 * W1 + x1] - T[y0 * W1 + x1] - T[y1 * W1 + x0] + T[y0 * W1 + x0]) / ((x1 - x0) * (y1 - y0));
   };
   const found = [];
-  for (let rh = Math.round(h * 0.42); rh <= h; rh += 2) {
+  for (let rh = Math.round(h * 0.32); rh <= h; rh += 2) {
     const rw = Math.round(rh * CARD_RATIO);
     if (rw > w) break;
     const my = Math.round(rh * 0.1), mx = Math.round(rw * 0.1);
@@ -210,6 +210,10 @@ export async function matchCards(canvas, cards, hints) {
 const CW = 8;
 const CH = 11;
 const CLEN = CW * CH * 3;
+// Celdas de la huella que caen sobre la ilustración de una carta de Pokémon.
+const ART = [];
+for (let gy = 1; gy <= 5; gy++) for (let gx = 1; gx <= 6; gx++) for (let ch = 0; ch < 3; ch++) ART.push((gy * CW + gx) * 3 + ch);
+
 const indexes = {}; // juego → Promise<{ g, meta, data, n } | null>
 
 export function loadIndex(g) {
@@ -233,7 +237,15 @@ export function loadIndex(g) {
         for (let k = c * CLEN, e = k + CLEN; k < e; k++) len += data[k] * data[k];
         inv[c] = 1 / (Math.sqrt(len) || 1);
       }
-      return { g, meta, data, n, inv, ready: true };
+      // Longitud de la parte de la ilustración, para comparar solo esa zona.
+      const invArt = new Float32Array(n);
+      for (let c = 0; c < n; c++) {
+        let len = 0;
+        const o = c * CLEN;
+        for (let j = 0; j < ART.length; j++) len += data[o + ART[j]] * data[o + ART[j]];
+        invArt[c] = 1 / (Math.sqrt(len) || 1);
+      }
+      return { g, meta, data, n, inv, invArt, ready: true };
     });
     const mine = indexes[g];
     // Si falla, no se reintenta hasta pasado un minuto.
@@ -277,13 +289,18 @@ export function findCards(canvas, games, keep = 8) {
   if (!ixs.length) return [];
   const I = integral(canvas, canvas.width, canvas.height);
   const aspect = canvas.width / canvas.height;
-  const centred = hs => hs.map(hh => ({ x: 0, y: (1 - hh) / 2, w: 1, h: hh }));
+  // Posiciones por defecto: la carta llenando el marco o algo más pequeña.
+  const gd = canvas.guide || { x: 0, y: 0, w: 1, h: 1 };
+  const centred = hs => hs.map(hh => ({ x: gd.x, y: gd.y + (gd.h * (1 - hh)) / 2, w: gd.w, h: gd.h * hh }));
+  // Un rectángulo que se sale de la imagen da una huella sin sentido.
+  const inside = r => r.x > -0.03 && r.y > -0.03 && r.x + r.w < 1.03 && r.y + r.h < 1.03;
   const seen = locate(I);
   const hints = seen.length ? [...seen, ...centred(seen.length > 1 ? [1, 0.72] : [1, 0.86, 0.72])] : centred([1, 0.86, 0.72, 0.6]);
-  const mk = rects => rects.map(rect => ({ rect, q: quant(describe(I, rect.x, rect.y, rect.w, rect.h, CW, CH)) }));
+  const mk = rects => rects.filter(inside).map(rect => ({ rect, q: quant(describe(I, rect.x, rect.y, rect.w, rect.h, CW, CH)) }));
 
   // Pasada 1: pocas posiciones contra todas las cartas; se guardan las mejores.
   const coarse = mk(hints.map(hn => rectsFor(hn, aspect, [0])[1]));
+  if (!coarse.length) return [];
   const pool = [];
   for (const ix of ixs) {
     const { data, n, inv } = ix;
@@ -316,5 +333,50 @@ export function findCards(canvas, games, keep = 8) {
     }
     return { g: ix.g, meta: ix.meta[c], score: (top * ix.inv[c]) / 508, rect };
   });
+  return out.sort((a, b) => b.score - a.score).slice(0, keep);
+}
+
+// Busca solo por la ilustración. Sirve para cartas en otro idioma (japonés,
+// coreano…): el texto cambia pero el dibujo es el de la edición del índice.
+export function findByArt(canvas, games, keep = 6) {
+  const ixs = ready(games);
+  if (!ixs.length) return [];
+  const I = integral(canvas, canvas.width, canvas.height);
+  const seen = locate(I, 1);
+  if (!seen.length) return [];
+  const loc = seen[0];
+  const variants = [];
+  for (const s of [0.94, 1, 1.06]) {
+    for (const dy of [-0.03, 0, 0.03]) {
+      for (const dx of [-0.03, 0, 0.03]) {
+        const rect = { w: loc.w * s, h: loc.h * s };
+        rect.x = loc.x + loc.w / 2 - rect.w / 2 + dx * loc.w;
+        rect.y = loc.y + loc.h / 2 - rect.h / 2 + dy * loc.h;
+        const d = describe(I, rect.x, rect.y, rect.w, rect.h, CW, CH);
+        const q = new Float32Array(ART.length);
+        let len = 0;
+        for (let j = 0; j < ART.length; j++) { q[j] = d[ART[j]]; len += q[j] * q[j]; }
+        len = Math.sqrt(len) || 1;
+        for (let j = 0; j < q.length; j++) q[j] /= len;
+        variants.push({ rect, q });
+      }
+    }
+  }
+  const out = [];
+  for (const ix of ixs) {
+    const { data, n, invArt } = ix;
+    for (let c = 0; c < n; c++) {
+      const o = c * CLEN;
+      let top = -9;
+      let rect = null;
+      for (const v of variants) {
+        let dot = 0;
+        for (let j = 0; j < ART.length; j++) dot += v.q[j] * data[o + ART[j]];
+        if (dot > top) { top = dot; rect = v.rect; }
+      }
+      const score = top * invArt[c];
+      if (score > 0.6) out.push({ g: ix.g, meta: ix.meta[c], score, rect });
+    }
+  }
   return out.sort((a, b) => b.score - a.score).slice(0, keep);
 }
