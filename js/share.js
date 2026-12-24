@@ -42,6 +42,7 @@ export async function encodeShare(profile, items) {
     v: 1,
     n: profile.name || '',
     c: profile.contact || '',
+    m: profile.cur || 'EUR', // moneda de los precios pedidos
     i: items.map(it => [it.g, it.id, it.g === 'p' ? (it.lang === 'es' ? 'es' : 'en') : 0,
       it.qty, it.st, it.ask || 0, Math.max(0, COND.indexOf(it.cond))]),
   };
@@ -62,6 +63,7 @@ export async function decodeShare(code) {
   const p = JSON.parse(new TextDecoder().decode(bytes));
   if (!p || typeof p !== 'object' || !Array.isArray(p.i)) throw new Error('Enlace no válido');
 
+  const cur = ['EUR', 'USD', 'MXN'].includes(p.m) ? p.m : 'EUR';
   const items = [];
   for (const row of p.i.slice(0, MAX_ITEMS)) {
     if (!Array.isArray(row)) continue;
@@ -75,6 +77,7 @@ export async function decodeShare(code) {
       st: [0, 1, 2, 3].includes(st) ? st : 0,
       ask: typeof ask === 'number' && isFinite(ask) && ask > 0 && ask < 1e7 ? Math.round(ask * 100) / 100 : null,
       cond: COND[cond] || 'Near Mint',
+      askCur: cur,
     });
   }
   return {

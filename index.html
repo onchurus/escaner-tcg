@@ -7,15 +7,15 @@
 <title>Escáner TCG</title>
 <!-- Versión: al publicar cambios, sube este número en las 6 apariciones de "?v=" (son 7) y en #ver.
      Así el navegador descarga los archivos nuevos en vez de usar los guardados. -->
-<link rel="stylesheet" href="css/styles.css?v=7">
+<link rel="stylesheet" href="css/styles.css?v=8">
 <script type="importmap">
 { "imports": {
-  "./js/app.js": "./js/app.js?v=7",
-  "./js/api.js": "./js/api.js?v=7",
-  "./js/store.js": "./js/store.js?v=7",
-  "./js/share.js": "./js/share.js?v=7",
-  "./js/scanner.js": "./js/scanner.js?v=7",
-  "./js/match.js": "./js/match.js?v=7"
+  "./js/app.js": "./js/app.js?v=8",
+  "./js/api.js": "./js/api.js?v=8",
+  "./js/store.js": "./js/store.js?v=8",
+  "./js/share.js": "./js/share.js?v=8",
+  "./js/scanner.js": "./js/scanner.js?v=8",
+  "./js/match.js": "./js/match.js?v=8"
 } }
 </script>
 </head>
@@ -23,7 +23,7 @@
 <header class="top">
   <h1>Escáner TCG</h1>
   <p id="topNote" class="top-note"></p>
-  <span id="ver" class="ver">v7</span>
+  <span id="ver" class="ver">v8</span>
 </header>
 
 <main>
@@ -59,9 +59,14 @@
       <input id="q" class="grow" type="search" placeholder="O escribe el nombre de la carta" autocomplete="off" maxlength="80" aria-label="Nombre de la carta">
       <button class="btn" type="submit">Buscar</button>
     </form>
-    <label class="inline">Cartas Pokémon en
-      <select id="pkLang"><option value="es">español</option><option value="en">inglés</option></select>
-    </label>
+    <div class="row wrap">
+      <label class="inline">Cartas Pokémon en
+        <select id="pkLang"><option value="es">español</option><option value="en">inglés</option></select>
+      </label>
+      <label class="inline">Precios en
+        <select id="cur"><option value="EUR">euros (€)</option><option value="USD">dólares (US$)</option><option value="MXN">pesos mexicanos (MX$)</option></select>
+      </label>
+    </div>
 
     <div id="results" class="grid"></div>
   </section>

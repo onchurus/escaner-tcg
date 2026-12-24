@@ -2,13 +2,19 @@
 
 export const GAMES = { p: 'Pokémon', m: 'Magic', y: 'Yu-Gi-Oh!' };
 export const COND = ['Mint', 'Near Mint', 'Excellent', 'Good', 'Light Played', 'Played', 'Poor'];
+export const CURRENCIES = ['EUR', 'USD', 'MXN'];
 export const STATUS = ['Solo colección', 'Para cambio', 'En venta', 'Cambio o venta'];
 
 const K_COL = 'tcg.collection.v1';
 const K_PROFILE = 'tcg.profile.v1';
 const K_SETTINGS = 'tcg.settings.v1';
+const K_RATES = 'tcg.rates.v1';
 
 export const keyOf = it => it.g + ':' + it.id + ':' + (it.g === 'p' ? (it.lang === 'es' ? 'es' : 'en') : '');
+
+// Cada entrada de la colección es una carta en un estado concreto: dos copias
+// de la misma carta con estados distintos son dos entradas.
+export const itemKey = it => keyOf(it) + ':' + (COND.includes(it.cond) ? it.cond : 'Near Mint');
 
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const https = v => (typeof v === 'string' && v.startsWith('https://') ? v.slice(0, 400) : '');
@@ -27,6 +33,7 @@ export function sanitizeItem(o) {
     img: https(o.img), imgLarge: https(o.imgLarge), url: https(o.url),
     eur: num(o.eur), usd: num(o.usd),
     qty, cond: COND.includes(o.cond) ? o.cond : 'Near Mint', st, ask: num(o.ask),
+    askCur: CURRENCIES.includes(o.askCur) ? o.askCur : 'EUR', // moneda en la que se escribió el precio pedido
     ts: typeof o.ts === 'number' ? o.ts : Date.now(),
   };
 }
@@ -53,37 +60,46 @@ let items = (Array.isArray(read(K_COL, [])) ? read(K_COL, []) : []).map(sanitize
 
 export const store = {
   all: () => items,
-  get: key => items.find(it => keyOf(it) === key),
+  get: key => items.find(it => itemKey(it) === key),
   save: () => write(K_COL, items),
 
-  // Añade; si ya estaba, suma la cantidad y actualiza el resto.
+  // Añade; si ya estaba (misma carta y mismo estado), suma la cantidad.
   add(raw) {
     const it = sanitizeItem(raw);
     if (!it) return false;
-    const prev = this.get(keyOf(it));
+    const prev = this.get(itemKey(it));
     if (prev) Object.assign(prev, it, { qty: Math.min(999, prev.qty + it.qty), ts: prev.ts });
     else items.unshift(it);
     return this.save();
   },
 
+  // Cambia una entrada. Si al cambiar el estado coincide con otra entrada de la
+  // misma carta, se juntan.
   update(key, raw) {
-    const i = items.findIndex(it => keyOf(it) === key);
+    const i = items.findIndex(it => itemKey(it) === key);
     const it = sanitizeItem(raw);
     if (i < 0 || !it) return false;
-    items[i] = it;
+    const twin = items.findIndex((o, j) => j !== i && itemKey(o) === itemKey(it));
+    if (twin >= 0) {
+      it.qty = Math.min(999, it.qty + items[twin].qty);
+      items[i] = it;
+      items.splice(twin, 1);
+    } else {
+      items[i] = it;
+    }
     return this.save();
   },
 
   remove(key) {
-    items = items.filter(it => keyOf(it) !== key);
+    items = items.filter(it => itemKey(it) !== key);
     return this.save();
   },
 
   // Fusiona una copia importada: lo importado sustituye a lo que coincida.
   merge(list) {
     const incoming = list.map(sanitizeItem).filter(Boolean);
-    const keys = new Set(incoming.map(keyOf));
-    items = incoming.concat(items.filter(it => !keys.has(keyOf(it))));
+    const keys = new Set(incoming.map(itemKey));
+    items = incoming.concat(items.filter(it => !keys.has(itemKey(it))));
     this.save();
     return incoming.length;
   },
@@ -100,7 +116,16 @@ export const store = {
       game: ['auto', 'p', 'm', 'y'].includes(s.game) ? s.game : 'auto',
       pkLang: s.pkLang === 'en' ? 'en' : 'es',
       auto: s.auto !== false,
+      cur: CURRENCIES.includes(s.cur) ? s.cur : 'EUR',
     };
   },
   setSettings(s) { write(K_SETTINGS, s); },
+
+  // Tipos de cambio por euro: { USD, MXN, t (cuándo se consultaron) }.
+  rates() {
+    const r = read(K_RATES, {}) || {};
+    const ok = v => typeof v === 'number' && v > 0 && v < 1e4;
+    return ok(r.USD) && ok(r.MXN) ? { USD: r.USD, MXN: r.MXN, t: Number(r.t) || 0 } : null;
+  },
+  setRates(r) { write(K_RATES, r); },
 };

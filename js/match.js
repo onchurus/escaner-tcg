@@ -47,7 +47,7 @@ function integral(source, sw, sh) {
 }
 
 // Huella del rectángulo (x, y, rw, rh en fracciones 0..1 de la imagen).
-function describe(I, x, y, rw, rh) {
+function describe(I, x, y, rw, rh, GW = 16, GH = 22) {
   const out = new Float32Array(GW * GH * 3);
   const { sum, w, h, W1 } = I;
   const clampX = v => Math.min(w, Math.max(0, Math.round(v)));
@@ -144,4 +144,104 @@ export async function matchCards(canvas, cards, hints) {
     out.push({ card, score: best, rect });
   });
   return out.sort((a, b) => b.score - a.score);
+}
+
+/* ---------- índice de todas las cartas ---------- */
+
+// data/<juego>.bin: una huella pequeña (8×11 celdas, 264 bytes) por carta.
+// data/<juego>.json: [[id, nombre, número, …], …] en el mismo orden.
+const CW = 8;
+const CH = 11;
+const CLEN = CW * CH * 3;
+const indexes = {}; // juego → Promise<{ g, meta, data, n } | null>
+
+export function loadIndex(g) {
+  if (!indexes[g]) {
+    indexes[g] = Promise.all([
+      fetch('data/' + g + '.json').then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))),
+      fetch('data/' + g + '.bin').then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status)))),
+    ]).then(([meta, buf]) => {
+      const data = new Int8Array(buf);
+      const n = Math.min(meta.length, Math.floor(data.length / CLEN));
+      return { g, meta, data, n, ready: true };
+    });
+    const mine = indexes[g];
+    // Si falla, no se reintenta hasta pasado un minuto.
+    mine.then(ix => { mine.value = ix; }, () => { setTimeout(() => { if (indexes[g] === mine) delete indexes[g]; }, 60000); });
+  }
+  return indexes[g];
+}
+
+// Índices ya descargados de estos juegos (los que falten se van bajando).
+function ready(games) {
+  return games.map(g => loadIndex(g).value).filter(Boolean);
+}
+
+export function indexReady(games) { return ready(games).length > 0; }
+
+function rectsFor(hint, aspect, shifts) {
+  const out = [];
+  for (const s of [0.9, 1, 1.11]) {
+    const rh = hint.h * s;
+    const rw = (rh * CARD_RATIO) / aspect;
+    const cx = hint.x + hint.w / 2;
+    const cy = hint.y + hint.h / 2;
+    for (const dy of shifts) for (const dx of shifts) out.push({ x: cx - rw / 2 + dx * rw, y: cy - rh / 2 + dy * rh, w: rw, h: rh });
+  }
+  return out;
+}
+
+function quant(d) {
+  const q = new Int8Array(d.length);
+  for (let i = 0; i < d.length; i++) q[i] = Math.max(-127, Math.min(127, Math.round(d[i] * 508)));
+  return q;
+}
+
+// Busca lo capturado entre todas las cartas de los juegos dados, sin leer texto.
+// La carta puede llenar el marco o quedar más pequeña en el centro: se prueban
+// varios tamaños. Devuelve hasta `keep` candidatas [{ g, meta, score, rect }].
+export function findCards(canvas, games, keep = 8) {
+  const ixs = ready(games);
+  if (!ixs.length) return [];
+  const I = integral(canvas, canvas.width, canvas.height);
+  const aspect = canvas.width / canvas.height;
+  const hints = [1, 0.86, 0.72, 0.6].map(hh => ({ x: 0, y: (1 - hh) / 2, w: 1, h: hh }));
+  const mk = rects => rects.map(rect => ({ rect, q: quant(describe(I, rect.x, rect.y, rect.w, rect.h, CW, CH)) }));
+
+  // Pasada 1: pocas posiciones contra todas las cartas; se guardan las mejores.
+  const coarse = mk(hints.map(hn => rectsFor(hn, aspect, [0])[1]));
+  const pool = [];
+  for (const ix of ixs) {
+    const { data, n } = ix;
+    const best = new Int32Array(n);
+    for (let c = 0; c < n; c++) {
+      const o = c * CLEN;
+      let top = -1e9;
+      for (let v = 0; v < coarse.length; v++) {
+        const q = coarse[v].q;
+        let dot = 0;
+        for (let k = 0; k < CLEN; k++) dot += q[k] * data[o + k];
+        if (dot > top) top = dot;
+      }
+      best[c] = top;
+    }
+    const order = Array.from(best.keys()).sort((a, b) => best[b] - best[a]).slice(0, 250);
+    for (const c of order) pool.push({ ix, c });
+  }
+
+  // Pasada 2: todas las posiciones, solo contra las mejores de la primera.
+  const fine = mk(hints.flatMap(hn => rectsFor(hn, aspect, [-0.07, 0, 0.07])));
+  const SCALE = 508 * 508;
+  const out = pool.map(({ ix, c }) => {
+    const o = c * CLEN;
+    let top = -1e9;
+    let rect = null;
+    for (const v of fine) {
+      let dot = 0;
+      for (let k = 0; k < CLEN; k++) dot += v.q[k] * ix.data[o + k];
+      if (dot > top) { top = dot; rect = v.rect; }
+    }
+    return { g: ix.g, meta: ix.meta[c], score: top / SCALE, rect };
+  });
+  return out.sort((a, b) => b.score - a.score).slice(0, keep);
 }
