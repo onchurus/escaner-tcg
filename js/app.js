@@ -735,7 +735,7 @@ async function autoTick(sig) {
   setScan('read');
   const canvas = scanner.capture();
   if (indexReady(indexGames())) {
-    const byImage = await identifyByImage(canvas).catch(() => null);
+    const byImage = await identifyByImage(canvas).catch(e => { console.warn('imagen:', e); return null; });
     if (!scanner.active || !settings.auto) return;
     if (byImage && !auto.rejected.has(keyOf(byImage.card))) {
       auto.gap = 0; auto.pending = '';
@@ -748,6 +748,9 @@ async function autoTick(sig) {
     // La carta ya añadida sigue ahí: no hace falta leerla.
     if (auto.lastKey && sigDiff(sig, auto.hitSig) < SAME * 2) { settle(sig, 1500); return; }
   }
+  // El lector de texto aún se está cargando: no se le espera, para que la
+  // búsqueda por imagen siga funcionando mientras tanto.
+  if (!auto.engine) { settle(sig, 400); setScan('idle'); return; }
   const r = await readName(canvas);
   if (!scanner.active || !settings.auto) return;
   if (!r.name) {
