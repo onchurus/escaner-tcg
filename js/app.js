@@ -426,9 +426,15 @@ async function fullCard(c) {
 // Busca lo capturado en el índice de todas las cartas. Devuelve { card, exact,
 // rect } o null si ninguna carta gana con claridad.
 async function identifyByImage(canvas, guideCanvas) {
-  const found = findCards(canvas, indexGames(), 8);
+  // Las descartadas no vuelven a competir: así sale la siguiente mejor.
+  const skip = c => auto.rejected.has(keyOf({ g: c.g, id: c.id, lang: c.lang || settings.pkLang }));
+  const found = findCards(canvas, indexGames(), 12);
   if (!found.length) return null;
   const cands = found.map(f => ({ g: f.g === 'j' ? 'p' : f.g, lang: f.g === 'j' ? 'ja' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
+  // Si la que más se parece es la que se acaba de descartar, no se propone
+  // otra por imagen (saldría una parecida equivocada): se pasa a leer el nombre.
+  if (skip(cands[0])) return null;
+  cands.splice(8);
   // Se afina comparando con la imagen de cada candidata, a más detalle. Las de
   // Yu-Gi-Oh! no tienen imagen comparable: solo valen si ganan de sobra en la
   // primera pasada.
@@ -457,6 +463,8 @@ async function identifyByImage(canvas, guideCanvas) {
   let foreign = false;
   if (!scored) {
     if (!indexGames().includes('p')) return null;
+    // Si lo que más se parece es una carta de otro juego, no es una de Pokémon en otro idioma.
+    if (rough[0].card.g !== 'p' && rough[0].score >= 0.76) return null;
     const byArt = ix => findByArt(canvas, [ix], 6).map(f => ({
       card: { g: 'p', lang: ix === 'j' ? 'ja' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(ix, f.meta), coarse: f.score, rect: f.rect },
       score: f.score, rect: f.rect,
@@ -464,6 +472,7 @@ async function identifyByImage(canvas, guideCanvas) {
     const gapOf = list => { const o = list.find(x => norm(x.card.name) !== norm(list[0].card.name)); return o ? list[0].score - o.score : 1; };
     const en = byArt('p');
     const ja = byArt('j');
+    if ([en[0], ja[0]].some(x => x && skip(x.card))) return null;
     const enOk = en.length > 0 && en[0].score >= 0.8 && gapOf(en) >= 0.07;
     // La japonesa vale sola si gana con claridad, o con menos si la inglesa del mismo dibujo ya ganó.
     const jaOk = ja.length > 0 && ((ja[0].score >= 0.8 && gapOf(ja) >= 0.07) || (enOk && ja[0].score >= 0.74 && gapOf(ja) >= 0.025));
@@ -781,8 +790,6 @@ async function autoTick(sig) {
   if (indexReady(indexGames())) {
     const byImage = await identifyByImage(scanner.capture(true), canvas).catch(e => { console.warn('imagen:', e); return null; });
     if (!scanner.active || !settings.auto) return;
-    // La carta descartada sigue delante: no se vuelve a proponer ni a leer.
-    if (byImage && auto.rejected.has(keyOf(byImage.card))) { settle(sig, 1500); setScan('idle'); return; }
     if (byImage) {
       auto.gap = 0; auto.pending = '';
       auto.lastName = norm(byImage.card.name);
@@ -813,6 +820,8 @@ async function autoTick(sig) {
   auto.gap = 0;
   const name = norm(r.name);
   if (name === auto.lastName) { settle(sig, 3000); return; } // la misma carta sigue bajo la cámara
+  // Recién descartada: aunque el nombre se lea a medias, es la misma carta.
+  if (auto.rejected.size && auto.lastName && name.split(' ')[0] === auto.lastName.split(' ')[0]) { settle(sig, 3000); setScan('idle'); return; }
   showSeen(canvas);
   const found = lookup(r);
   found.catch(() => {});
