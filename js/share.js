@@ -2,7 +2,7 @@
 // (#v=...), así que no hace falta servidor ni cuenta. Lo que llega de un enlace
 // es dato ajeno: se valida todo antes de usarlo.
 
-import { GAMES, COND } from './store.js';
+import { GAMES, COND, pkLangOf } from './store.js';
 
 const MAX_ITEMS = 2000;
 const MAX_BYTES = 2_000_000;
@@ -43,7 +43,7 @@ export async function encodeShare(profile, items) {
     n: profile.name || '',
     c: profile.contact || '',
     m: profile.cur || 'EUR', // moneda de los precios pedidos
-    i: items.map(it => [it.g, it.id, it.g === 'p' ? (it.lang === 'es' ? 'es' : 'en') : 0,
+    i: items.map(it => [it.g, it.id, it.g === 'p' ? pkLangOf(it.lang) : 0,
       it.qty, it.st, it.ask || 0, Math.max(0, COND.indexOf(it.cond))]),
   };
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
@@ -72,7 +72,7 @@ export async function decodeShare(code) {
     if (g === 'y' && !/^\d+$/.test(id)) continue;
     if (g === 'm' && !/^[0-9a-f-]{36}$/.test(id)) continue;
     items.push({
-      g, id, lang: lang === 'es' ? 'es' : 'en',
+      g, id, lang: pkLangOf(lang),
       qty: Math.min(999, Math.max(1, Math.floor(Number(qty)) || 1)),
       st: [0, 1, 2, 3].includes(st) ? st : 0,
       ask: typeof ask === 'number' && isFinite(ask) && ask > 0 && ask < 1e7 ? Math.round(ask * 100) / 100 : null,

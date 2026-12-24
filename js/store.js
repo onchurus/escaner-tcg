@@ -10,7 +10,9 @@ const K_PROFILE = 'tcg.profile.v1';
 const K_SETTINGS = 'tcg.settings.v1';
 const K_RATES = 'tcg.rates.v1';
 
-export const keyOf = it => it.g + ':' + it.id + ':' + (it.g === 'p' ? (it.lang === 'es' ? 'es' : 'en') : '');
+// Idiomas de carta de Pokémon que se distinguen (cada uno tiene su ficha y su precio).
+export const pkLangOf = l => (l === 'es' || l === 'ja' ? l : 'en');
+export const keyOf = it => it.g + ':' + it.id + ':' + (it.g === 'p' ? pkLangOf(it.lang) : '');
 
 // Cada entrada de la colección es una carta en un estado concreto: dos copias
 // de la misma carta con estados distintos son dos entradas.

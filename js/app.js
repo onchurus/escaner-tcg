@@ -83,7 +83,7 @@ function tile(card, onClick) {
   const pic = card.img
     ? h('img', { src: card.img, alt: '', loading: 'lazy' })
     : h('div', { class: 'noimg', text: 'Sin imagen' });
-  const sub = [card.set, card.num && '#' + card.num].filter(Boolean).join(' · ');
+  const sub = [card.lang === 'ja' && 'JP', card.set, card.num && '#' + card.num].filter(Boolean).join(' · ');
   const condTag = card.qty && card.cond ? COND_SHORT[card.cond] : '';
   const status = card.st > 0 && STATUS[card.st] + (card.ask && card.st >= 2 ? ' · ' + askText(card) : '');
   return h('button', { class: 'card', type: 'button', onclick: onClick },
@@ -403,17 +403,21 @@ const imagePool = list => list.filter(c => c.img && c.g !== 'y').slice(0, 60);
 
 /* ---------- reconocimiento por imagen, sin leer texto ---------- */
 
-const indexGames = () => (settings.game === 'auto' ? ['p', 'y', 'm'] : [settings.game]);
+// 'j' es el índice de cartas de Pokémon japonesas: va siempre con el de Pokémon.
+const indexGames = () => (settings.game === 'auto' ? ['p', 'j', 'y', 'm'] : settings.game === 'p' ? ['p', 'j'] : [settings.game]);
+const INDEX_NAMES = { p: 'Pokémon', j: 'Pokémon japonés', y: 'Yu-Gi-Oh!', m: 'Magic' };
 
 function indexImage(g, meta) {
   const id = meta[0];
   if (g === 'p') return 'https://assets.tcgdex.net/en/' + meta[3] + '/low.webp';
+  if (g === 'j') return 'https://assets.tcgdex.net/ja/' + meta[3] + '/low.webp';
   if (g === 'm') return 'https://cards.scryfall.io/small/front/' + id[0] + '/' + id[1] + '/' + id + '.jpg';
   return ''; // Yu-Gi-Oh!: su servicio de imágenes no deja compararlas desde la web
 }
 
 async function fullCard(c) {
   if (c.g === 'p') {
+    if (c.lang === 'ja') return api.pkDetail(c.id, 'ja');
     return (await api.pkDetail(c.id, settings.pkLang).catch(() => null)) || api.pkDetail(c.id, 'en');
   }
   return (await api.fetchByIds(c.g, [{ id: c.id }]))[0];
@@ -421,16 +425,19 @@ async function fullCard(c) {
 
 // Busca lo capturado en el índice de todas las cartas. Devuelve { card, exact,
 // rect } o null si ninguna carta gana con claridad.
-async function identifyByImage(canvas) {
+async function identifyByImage(canvas, guideCanvas) {
   const found = findCards(canvas, indexGames(), 8);
   if (!found.length) return null;
-  const cands = found.map(f => ({ g: f.g, id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
+  const cands = found.map(f => ({ g: f.g === 'j' ? 'p' : f.g, lang: f.g === 'j' ? 'ja' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
   // Se afina comparando con la imagen de cada candidata, a más detalle. Las de
   // Yu-Gi-Oh! no tienen imagen comparable: solo valen si ganan de sobra en la
   // primera pasada.
   const clear = (list, min) => {
-    const other = list.find(x => norm(x.card.name) !== norm(list[0].card.name));
     if (!list.length || list[0].score < min) return false;
+    // La misma carta en japonés tiene otro nombre pero el mismo dibujo: solo
+    // cuenta como rival si queda tan cerca que el idioma no está claro.
+    const twin = x => x.card.g === 'p' && list[0].card.g === 'p' && (x.card.lang === 'ja') !== (list[0].card.lang === 'ja');
+    const other = list.find(x => norm(x.card.name) !== norm(list[0].card.name) && !(twin(x) && list[0].score - x.score >= 0.05));
     const gap = other ? list[0].score - other.score : 1;
     // Con un parecido casi perfecto basta menos distancia a la siguiente.
     return gap >= 0.06 || (list[0].score >= 0.9 && gap >= 0.04);
@@ -445,17 +452,34 @@ async function identifyByImage(canvas) {
     scored = rough;
     if (scored[0].card.g !== 'y' || !clear(scored, 0.85)) scored = null;
   }
-  // Última opción: solo la ilustración (cartas de Pokémon en otro idioma).
+  // Última opción: solo la ilustración. Sirve para fotos difíciles y para cartas
+  // de Pokémon en otro idioma, que comparten dibujo con la edición inglesa.
   let foreign = false;
   if (!scored) {
     if (!indexGames().includes('p')) return null;
-    const art = findByArt(canvas, ['p'], 6).map(f => ({
-      card: { g: 'p', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage('p', f.meta), coarse: f.score, rect: f.rect },
+    const byArt = ix => findByArt(canvas, [ix], 6).map(f => ({
+      card: { g: 'p', lang: ix === 'j' ? 'ja' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(ix, f.meta), coarse: f.score, rect: f.rect },
       score: f.score, rect: f.rect,
     }));
-    if (!clear(art, 0.8) || (() => { const o = art.find(x => norm(x.card.name) !== norm(art[0].card.name)); return o && art[0].score - o.score < 0.07; })()) return null;
-    scored = art;
-    foreign = true;
+    const gapOf = list => { const o = list.find(x => norm(x.card.name) !== norm(list[0].card.name)); return o ? list[0].score - o.score : 1; };
+    const en = byArt('p');
+    const ja = byArt('j');
+    const enOk = en.length > 0 && en[0].score >= 0.8 && gapOf(en) >= 0.07;
+    // La japonesa vale sola si gana con claridad, o con menos si la inglesa del mismo dibujo ya ganó.
+    const jaOk = ja.length > 0 && ((ja[0].score >= 0.8 && gapOf(ja) >= 0.07) || (enOk && ja[0].score >= 0.74 && gapOf(ja) >= 0.025));
+    if (!enOk && !jaOk) return null;
+    let useJa = jaOk && !enOk;
+    if (jaOk && enOk) {
+      // Mismo dibujo en los dos idiomas: decide el texto. El lector solo entiende
+      // letras latinas, así que si no lee un nombre que encaje, es la japonesa.
+      const r = auto.engine && guideCanvas ? await readName(guideCanvas).catch(() => null) : null;
+      const read = r && r.name ? api.words(norm(r.name)).filter(w => w.length >= 4) : [];
+      const latin = read.some(w => norm(en[0].card.name).includes(w));
+      useJa = auto.engine ? !latin : ja[0].score >= en[0].score;
+    }
+    scored = useJa ? ja : en;
+    foreign = !useJa;
+    if (useJa && gapOf(ja) < 0.04) foreign = true; // edición japonesa dudosa: sin confirmar
   }
   const top = scored[0];
 
@@ -474,7 +498,7 @@ async function identifyByImage(canvas) {
   // el precio se piden a la vez y se rellenan al llegar.
   const q = pick.card;
   const quick = {
-    g: q.g, id: q.id, lang: q.g === 'p' ? settings.pkLang : 'en', name: q.name, alt: '', set: '', num: q.num || '',
+    g: q.g, id: q.id, lang: q.lang || (q.g === 'p' ? settings.pkLang : 'en'), name: q.name, alt: '', set: '', num: q.num || '',
     img: q.img, imgLarge: '', eur: null, usd: null, url: '',
   };
   // El contorno se dibuja respecto al marco, no a toda la imagen.
@@ -643,7 +667,7 @@ function propose(hit) {
     scanStatus('Descartada. Si era otra edición, elígela abajo.');
     // Las demás ediciones quedan a mano sin volver a leer la carta.
     $('#q').value = c.name;
-    runSearch(c.name, c.num, c.g === 'p' ? settings.pkLang : undefined).catch(() => {});
+    runSearch(c.name, c.num, c.g === 'p' ? (c.lang === 'ja' ? 'ja' : settings.pkLang) : undefined).catch(() => {});
   };
   el.replaceChildren(
     h('p', { class: 'confirm-q', text: '¿Añadir a la colección?' }),
@@ -755,7 +779,7 @@ async function autoTick(sig) {
   setScan('read');
   const canvas = scanner.capture();
   if (indexReady(indexGames())) {
-    const byImage = await identifyByImage(scanner.capture(true)).catch(e => { console.warn('imagen:', e); return null; });
+    const byImage = await identifyByImage(scanner.capture(true), canvas).catch(e => { console.warn('imagen:', e); return null; });
     if (!scanner.active || !settings.auto) return;
     // La carta descartada sigue delante: no se vuelve a proponer ni a leer.
     if (byImage && auto.rejected.has(keyOf(byImage.card))) { settle(sig, 1500); setScan('idle'); return; }
@@ -877,8 +901,8 @@ async function startAuto() {
   // Dice qué juegos se reconocen ya y cuáles siguen bajando.
   const report = () => {
     if (!scanner.active || !settings.auto || auto.confirm) return;
-    const done = games.filter(g => state[g] === 'ok').map(g => GAMES[g]);
-    const left = games.filter(g => state[g] === 'wait').map(g => GAMES[g]);
+    const done = games.filter(g => state[g] === 'ok').map(g => INDEX_NAMES[g]);
+    const left = games.filter(g => state[g] === 'wait').map(g => INDEX_NAMES[g]);
     if (!done.length && !auto.engine) return;
     scanStatus(left.length
       ? (done.length ? 'Listo para ' + done.join(' y ') + '. ' : '') + 'Cargando ' + left.join(' y ') + '…'

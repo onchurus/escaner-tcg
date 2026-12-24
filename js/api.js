@@ -147,8 +147,9 @@ async function pkSearch(text, lang) {
 }
 
 export async function pkDetail(id, lang) {
-  const c = await getJSON(TCGDEX + (lang === 'es' ? 'es' : 'en') + '/cards/' + encodeURIComponent(id));
-  return pkFull(c, lang === 'es' ? 'es' : 'en');
+  const l = lang === 'es' || lang === 'ja' ? lang : 'en';
+  const c = await getJSON(TCGDEX + l + '/cards/' + encodeURIComponent(id));
+  return pkFull(c, l);
 }
 
 /* ---------- Yu-Gi-Oh!: YGOPRODeck ---------- */
