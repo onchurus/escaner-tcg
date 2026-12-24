@@ -2,7 +2,7 @@
 // (#v=...), así que no hace falta servidor ni cuenta. Lo que llega de un enlace
 // es dato ajeno: se valida todo antes de usarlo.
 
-import { GAMES, COND, pkLangOf } from './store.js';
+import { GAMES, COND, GRADERS, GRADES, pkLangOf, isOwn, gradeOf } from './store.js';
 
 const MAX_ITEMS = 2000;
 const MAX_BYTES = 2_000_000;
@@ -44,8 +44,12 @@ export async function encodeShare(profile, items) {
     c: profile.contact || '',
     m: profile.cur || 'EUR', // moneda de los precios pedidos
     // Tercer dato: idioma en Pokémon; en Yu-Gi-Oh!, «código|rareza|ilustración».
-    i: items.map(it => [it.g, it.id, it.g === 'p' ? pkLangOf(it.lang) : it.g === 'y' && (it.num || it.art) ? [it.num || '', it.rar || '', it.art || ''].join('|') : 0,
-      it.qty, it.st, it.ask || 0, Math.max(0, COND.indexOf(it.cond))]),
+    i: items.map(it => [...[it.g, it.id, it.g === 'p' ? pkLangOf(it.lang) : it.g === 'y' && (it.num || it.art) ? [it.num || '', it.rar || '', it.art || ''].join('|') : 0,
+      it.qty, it.st, it.ask || 0, Math.max(0, COND.indexOf(it.cond))],
+      // Solo si hacen falta: gradeo («PSA 10»), valor puesto a mano y, en las
+      // cartas escritas a mano, sus datos.
+      ...[gradeOf(it) || 0, it.val || 0, isOwn(it) ? [it.name || '', it.set || '', it.num || ''] : 0]
+        .reduceRight((row, v) => (row.length || v ? [v, ...row] : row), [])]),
   };
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   if ('CompressionStream' in window) return 'z' + toB64u(await pipe(bytes, new CompressionStream('deflate-raw')));
@@ -68,14 +72,22 @@ export async function decodeShare(code) {
   const items = [];
   for (const row of p.i.slice(0, MAX_ITEMS)) {
     if (!Array.isArray(row)) continue;
-    const [g, id, lang, qty, st, ask, cond] = row;
+    const [g, id, lang, qty, st, ask, cond, grade, val, own] = row;
     if (!Object.hasOwn(GAMES, g) || typeof id !== 'string' || !id || id.length > 64) continue;
-    if (g === 'y' && !/^\d+$/.test(id)) continue;
-    if (g === 'm' && !/^[0-9a-f-]{36}$/.test(id)) continue;
+    const mine = isOwn({ id }) && /^x-[a-z0-9]{1,20}$/.test(id) && Array.isArray(own);
+    if (!mine && g === 'y' && !/^\d+$/.test(id)) continue;
+    if (!mine && g === 'm' && !/^[0-9a-f-]{36}$/.test(id)) continue;
+    const gp = typeof grade === 'string' ? grade.split(' ') : [];
+    const graded = GRADERS.includes(gp[0]) && GRADES.includes(gp[1]);
+    const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
     const ed = g === 'y' && typeof lang === 'string' && lang.length <= 80 ? lang.split('|') : [];
     items.push({
       g, id, lang: g === 'y' ? 'en' : pkLangOf(lang),
-      num: (ed[0] || '').slice(0, 20), rar: (ed[1] || '').slice(0, 40), art: /^\d{1,12}$/.test(ed[2] || '') ? ed[2] : '',
+      num: mine ? text(own[2], 20) : (ed[0] || '').slice(0, 20), rar: (ed[1] || '').slice(0, 40), art: /^\d{1,12}$/.test(ed[2] || '') ? ed[2] : '',
+      ...(mine ? { name: text(own[0], 120) || 'Carta', set: text(own[1], 120) } : {}),
+      gr: graded ? gp[0] : '', gn: graded ? gp[1] : '',
+      val: typeof val === 'number' && isFinite(val) && val > 0 && val < 1e7 ? Math.round(val * 100) / 100 : null,
+      valCur: cur,
       qty: Math.min(999, Math.max(1, Math.floor(Number(qty)) || 1)),
       st: [0, 1, 2, 3].includes(st) ? st : 0,
       ask: typeof ask === 'number' && isFinite(ask) && ask > 0 && ask < 1e7 ? Math.round(ask * 100) / 100 : null,

@@ -218,12 +218,45 @@ for (let gy = 1; gy <= 5; gy++) for (let gx = 1; gx <= 6; gx++) for (let ch = 0;
 
 const indexes = {}; // juego → Promise<{ g, meta, data, n } | null>
 
+// Los índices pesan varios megas y cambian poco: se guardan en el dispositivo y
+// solo se vuelven a bajar cuando cambia su contenido. data/ver.json dice la
+// versión de cada archivo; sin conexión vale la última lista conocida.
+const K_VER = 'tcg.dataver.v1';
+let versions = null;
+function dataVersions() {
+  if (!versions) {
+    versions = fetch('data/ver.json', { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+      .then(v => { try { localStorage.setItem(K_VER, JSON.stringify(v)); } catch { /* sin espacio */ } return v; })
+      .catch(() => { try { return JSON.parse(localStorage.getItem(K_VER)) || {}; } catch { return {}; } });
+  }
+  return versions;
+}
+
+async function dataFile(file, kind) {
+  const ver = (await dataVersions())[file];
+  const url = 'data/' + file + (ver ? '?h=' + ver : '');
+  let cache = null;
+  try { cache = ver && self.caches ? await caches.open('tcg-data') : null; } catch { /* navegación privada */ }
+  const kept = cache && (await cache.match(url).catch(() => null));
+  if (kept) return kept[kind]();
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (cache) {
+    const copy = r.clone();
+    // Se guarda la nueva y se borran las versiones viejas del mismo archivo.
+    cache.put(url, copy)
+      .then(() => cache.keys())
+      .then(keys => Promise.all(keys.filter(k => k.url.includes('/data/' + file) && !k.url.endsWith(url)).map(k => cache.delete(k))))
+      .catch(() => {});
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+  return r[kind]();
+}
+
 export function loadIndex(g) {
   if (!indexes[g]) {
-    indexes[g] = Promise.all([
-      fetch('data/' + g + '.json').then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))),
-      fetch('data/' + g + '.idx').then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status)))),
-    ]).then(([meta, buf]) => {
+    indexes[g] = Promise.all([dataFile(g + '.json', 'json'), dataFile(g + '.idx', 'arrayBuffer')]).then(([meta, buf]) => {
       // El archivo guarda 4 bits por valor (dos por byte) para pesar la mitad;
       // aquí se despliega y se anota la longitud de cada huella.
       const src = new Uint8Array(buf);
@@ -254,6 +287,73 @@ export function loadIndex(g) {
     mine.then(ix => { mine.value = ix; }, () => { setTimeout(() => { if (indexes[g] === mine) delete indexes[g]; }, 60000); });
   }
   return indexes[g];
+}
+
+/* ---------- nombres parecidos ---------- */
+
+const flatName = t => String(t || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+// Nombres de las cartas de un índice, sin tildes ni signos → nombre tal cual.
+function namesOf(ix) {
+  if (!ix.names) {
+    ix.names = new Map();
+    for (const m of ix.meta) {
+      // El índice de Magic en español guarda también el nombre en inglés.
+      for (const name of ix.g === 's' ? [m[1], m[3]] : [m[1]]) {
+        const k = flatName(name);
+        if (k.length >= 3 && !ix.names.has(k)) ix.names.set(k, name);
+      }
+    }
+  }
+  return ix.names;
+}
+
+// Letras que hay que cambiar, quitar o poner para pasar de a a b; más de max → max + 1.
+function editDistance(a, b, max) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    let low = i;
+    for (let j = 1; j <= b.length; j++) {
+      const v = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      row.push(v);
+      if (v < low) low = v;
+    }
+    if (low > max) return max + 1;
+    prev = row;
+  }
+  return prev[b.length];
+}
+
+const nameCache = new Map();
+
+// Nombres de carta conocidos que coinciden con el texto o se le parecen mucho
+// (una letra mal leída cada cinco, como mucho tres). Devuelve los de menor
+// distancia: [{ name, d }], d = 0 si el texto es un nombre exacto. Solo mira
+// los índices ya descargados.
+export function nameMatches(text, games) {
+  const q = flatName(text);
+  const ixs = ready(games);
+  if (q.length < 5 || !ixs.length) return [];
+  const key = ixs.map(ix => ix.g).join('') + '|' + q;
+  if (nameCache.has(key)) return nameCache.get(key);
+  const max = Math.min(3, Math.floor(q.length / 5));
+  let found = [];
+  for (const ix of ixs) {
+    const names = namesOf(ix);
+    if (names.has(q)) { found.push({ name: names.get(q), d: 0 }); continue; }
+    for (const [k, name] of names) {
+      if (Math.abs(k.length - q.length) > max) continue;
+      const d = editDistance(q, k, max);
+      if (d <= max) found.push({ name, d });
+    }
+  }
+  found.sort((a, b) => a.d - b.d);
+  const seen = new Set();
+  found = found.filter(x => x.d === found[0].d && !seen.has(flatName(x.name)) && seen.add(flatName(x.name))).slice(0, 3);
+  if (nameCache.size > 200) nameCache.clear();
+  nameCache.set(key, found);
+  return found;
 }
 
 // Índices ya descargados de estos juegos (los que falten se van bajando).

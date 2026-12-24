@@ -4,6 +4,11 @@ export const GAMES = { p: 'Pokémon', m: 'Magic', y: 'Yu-Gi-Oh!' };
 export const COND = ['Mint', 'Near Mint', 'Excellent', 'Good', 'Light Played', 'Played', 'Poor'];
 export const CURRENCIES = ['EUR', 'USD', 'MXN'];
 export const STATUS = ['Solo colección', 'Para cambio', 'En venta', 'Cambio o venta'];
+// Empresas de gradeo y notas posibles (de 10 a 1, con medios puntos).
+export const GRADERS = ['PSA', 'BGS', 'CGC'];
+export const GRADES = ['10', '9.5', '9', '8.5', '8', '7.5', '7', '6.5', '6', '5.5', '5', '4.5', '4', '3.5', '3', '2.5', '2', '1.5', '1'];
+// Carta escrita a mano (no existe en las bases de datos): su id empieza por «x-».
+export const isOwn = it => typeof it.id === 'string' && it.id.startsWith('x-');
 
 const K_COL = 'tcg.collection.v1';
 const K_PROFILE = 'tcg.profile.v1';
@@ -16,8 +21,10 @@ export const pkLangOf = l => (l === 'es' || l === 'ja' ? l : 'en');
 export const keyOf = it => it.g + ':' + it.id + ':' + (it.g === 'p' ? pkLangOf(it.lang) : it.g === 'y' && it.num ? it.num + '/' + (it.rar || '') : '');
 
 // Cada entrada de la colección es una carta en un estado concreto: dos copias
-// de la misma carta con estados distintos son dos entradas.
-export const itemKey = it => keyOf(it) + ':' + (COND.includes(it.cond) ? it.cond : 'Near Mint');
+// de la misma carta con estados distintos son dos entradas. Lo mismo si una
+// está gradeada (PSA 10) y otra no.
+export const gradeOf = it => (GRADERS.includes(it.gr) && GRADES.includes(it.gn) ? it.gr + ' ' + it.gn : '');
+export const itemKey = it => keyOf(it) + ':' + (COND.includes(it.cond) ? it.cond : 'Near Mint') + (gradeOf(it) ? ':' + gradeOf(it) : '');
 
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const https = v => (typeof v === 'string' && v.startsWith('https://') ? v.slice(0, 400) : '');
@@ -30,6 +37,7 @@ export function sanitizeItem(o) {
   if (!id) return null;
   const qty = Math.min(999, Math.max(1, Math.floor(Number(o.qty)) || 1));
   const st = [0, 1, 2, 3].includes(o.st) ? o.st : 0;
+  const graded = gradeOf(o) !== '';
   return {
     g: o.g, id, lang: str(o.lang, 5) || 'en',
     name: str(o.name, 120) || id, alt: str(o.alt, 120), set: str(o.set, 120), num: str(o.num, 20),
@@ -38,6 +46,9 @@ export function sanitizeItem(o) {
     eur: num(o.eur), usd: num(o.usd),
     qty, cond: COND.includes(o.cond) ? o.cond : 'Near Mint', st, ask: num(o.ask),
     askCur: CURRENCIES.includes(o.askCur) ? o.askCur : 'EUR', // moneda en la que se escribió el precio pedido
+    gr: graded ? o.gr : '', gn: graded ? o.gn : '', // gradeo de estas copias (empresa y nota)
+    // Valor puesto a mano: sustituye al precio de mercado (que no existe para gradeadas).
+    val: num(o.val), valCur: CURRENCIES.includes(o.valCur) ? o.valCur : 'EUR',
     ts: typeof o.ts === 'number' ? o.ts : Date.now(),
   };
 }

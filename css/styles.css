@@ -134,7 +134,20 @@ body[data-scan="hit"] .guide .c, body[data-scan="ask"] .guide .c { opacity: 0; }
 .lock span { display: none; }
 @keyframes lockIn { from { transform: scale(1.06); opacity: 0; } }
 
-.cam-start { position: absolute; top: 47%; left: 50%; transform: translate(-50%, -50%); z-index: 4; border-radius: 999px; padding: 0 22px; min-height: 52px; }
+/* cámara apagada: cómo se usa y el botón para encenderla */
+.cam-off {
+  position: absolute; inset: 56px 0 88px; z-index: 4;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+  padding: 0 28px; background: #000;
+}
+.cam-off .btn { border-radius: 999px; padding: 0 26px; min-height: 52px; }
+.tips { margin: 0; padding: 0; list-style: none; counter-reset: tip; display: grid; gap: 14px; max-width: 300px; font-size: .92rem; color: #d6d6da; }
+.tips li { counter-increment: tip; display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; }
+.tips li::before {
+  content: counter(tip); width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center; font-size: .8rem; font-weight: 700;
+  border: 1px solid rgba(255, 255, 255, .35); color: #fff;
+}
 
 .cam-status {
   position: absolute; left: 12px; right: 12px; bottom: 92px; z-index: 2;
@@ -316,3 +329,23 @@ dialog#sheet::backdrop { background: rgba(0, 0, 0, .65); }
 
 /* versión nueva disponible */
 .ver.update { background: var(--ok); color: #04210f; font-weight: 700; padding: 6px 12px; border-radius: 999px; cursor: pointer; font-size: .8rem; opacity: 1; }
+
+/* colección: valor arriba, copias bajo cada carta y herramientas plegadas */
+.col-head { display: flex; flex-direction: column; gap: 2px; padding: 6px 2px 2px; }
+.col-head strong { font-size: 1.9rem; line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cell .card { flex: 1; }
+.mini-step { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.mini-step button { height: 34px; border: 0; background: none; color: var(--text); font: inherit; font-size: 1.1rem; cursor: pointer; }
+.mini-step button:active { background: var(--surface-2); }
+.mini-step span { font-size: .8rem; color: var(--muted); font-variant-numeric: tabular-nums; padding: 0 2px; }
+.cond.graded { background: var(--text); color: var(--bg); }
+.more { border: 1px solid var(--line); border-radius: var(--radius); }
+.more summary { padding: 12px 14px; cursor: pointer; color: var(--muted); font-size: .9rem; }
+.more-list { display: grid; gap: 8px; padding: 0 14px 14px; }
+.more-list p { margin: 0 0 6px; }
+.share-count { margin: 0; font-size: .95rem; }
+
+/* ficha: gradeo */
+.row.pair { align-items: flex-end; }
+.hint { font-size: .8rem; color: var(--muted); }

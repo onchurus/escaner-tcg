@@ -173,6 +173,8 @@ def main():
         compute(con, args.redo)
         if args.export:
             export(con, Path(args.export), args.force, args.only)
+            from data_versions import write_versions
+            write_versions(Path(args.export))  # la web solo vuelve a bajar lo que cambia
     con.close()
 
 

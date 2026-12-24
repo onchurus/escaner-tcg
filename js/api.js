@@ -5,6 +5,12 @@
 const SCRYFALL = 'https://api.scryfall.com/';
 const TCGDEX = 'https://api.tcgdex.net/v2/';
 const YGO = 'https://db.ygoprodeck.com/api/v7/cardinfo.php';
+// Imágenes de cartas japonesas de Pokémon que TCGdex no tiene (Limitless TCG).
+const JA_IMG = 'https://limitlesstcg.nyc3.cdn.digitaloceanspaces.com/tpc/';
+const JA_SET = { BW8a: 'BW8f', 'SV-P': 'SVP', 'M-P': 'MP' };
+
+// path: «SET/SET_número», como lo guarda el índice japonés.
+export const jaImage = (path, size = 'SM') => JA_IMG + path + '_R_JP_' + size + '.png';
 
 async function getJSON(url, opt) {
   const r = await fetch(url, opt);
@@ -140,6 +146,15 @@ function pkBrief(c, lang) {
 function pkFull(c, lang) {
   const card = pkBrief(c, lang);
   card.brief = false;
+  // Japonesa sin imagen en TCGdex: se supone la de Limitless por set y número
+  // (guess: puede no existir; quien la muestra lo comprueba).
+  if (!card.img && lang === 'ja' && c.set && c.set.id && /^\d+$/.test(c.localId || '')) {
+    const s = JA_SET[c.set.id] || c.set.id;
+    const path = s + '/' + s + '_' + Number(c.localId);
+    card.img = jaImage(path);
+    card.imgLarge = jaImage(path, 'LG');
+    card.guess = true;
+  }
   card.set = (c.set && c.set.name) || '';
   const total = c.set && c.set.cardCount && c.set.cardCount.official;
   if (total) { card.num = card.num + '/' + total; card.total = total; }

@@ -1,8 +1,8 @@
 import * as api from './api.js';
-import { store, keyOf, itemKey, sanitizeItem, GAMES, COND, STATUS, CURRENCIES } from './store.js';
+import { store, keyOf, itemKey, sanitizeItem, gradeOf, isOwn, pkLangOf, GAMES, COND, STATUS, CURRENCIES, GRADERS, GRADES } from './store.js';
 import { encodeShare, decodeShare } from './share.js';
 import { Scanner, cardFromImage, readCard, readName, readNumber, readStrip, warmUp, sigDiff } from './scanner.js';
-import { matchCards, findCards, findByArt, loadIndex, indexReady } from './match.js';
+import { matchCards, findCards, findByArt, loadIndex, indexReady, nameMatches } from './match.js';
 
 /* ---------- utilidades ---------- */
 
@@ -41,6 +41,8 @@ const money = (amount, from = settings.cur) => formats[settings.cur].format(conv
 // manda Cardmarket (mercado europeo); en dólares y pesos, el Market Price de
 // TCGplayer, que sale de ventas reales y es la referencia en América.
 function priceVal(c) {
+  // El valor puesto a mano (carta gradeada, o sin precio de mercado) manda.
+  if (c.val != null) return convert(c.val, c.valCur || 'EUR', settings.cur);
   const own = settings.cur === 'EUR' ? [c.eur, 'EUR', c.usd, 'USD'] : [c.usd, 'USD', c.eur, 'EUR'];
   if (own[0] != null) return convert(own[0], own[1], settings.cur);
   if (own[2] != null) return convert(own[2], own[3], settings.cur);
@@ -83,16 +85,16 @@ const COND_SHORT = { 'Mint': 'M', 'Near Mint': 'NM', 'Excellent': 'EX', 'Good': 
 
 function tile(card, onClick) {
   const pic = card.img
-    ? h('img', { src: card.img, alt: '', loading: 'lazy' })
+    ? h('img', { src: card.img, alt: '', loading: 'lazy', onerror: e => e.target.replaceWith(h('div', { class: 'noimg', text: 'Sin imagen' })) })
     : h('div', { class: 'noimg', text: 'Sin imagen' });
-  const sub = [card.lang === 'ja' && 'JP', card.g === 'm' && card.lang === 'es' && 'ES', card.set, card.num && '#' + card.num].filter(Boolean).join(' · ');
-  const condTag = card.qty && card.cond ? COND_SHORT[card.cond] : '';
+  const sub = [card.lang === 'ja' && 'JP', card.g !== 'y' && card.lang === 'es' && 'ES', card.set, card.num && '#' + card.num].filter(Boolean).join(' · ');
+  const condTag = card.qty && card.cond ? gradeOf(card) || COND_SHORT[card.cond] : '';
   const status = card.st > 0 && STATUS[card.st] + (card.ask && card.st >= 2 ? ' · ' + askText(card) : '');
   return h('button', { class: 'card', type: 'button', onclick: onClick },
     h('div', { class: 'pic' }, pic,
       h('span', { class: 'game g-' + card.g, text: GAMES[card.g] }),
       card.qty > 1 && h('span', { class: 'qty', text: '×' + card.qty }),
-      condTag && h('span', { class: 'cond', text: condTag, title: card.cond })),
+      condTag && h('span', { class: 'cond' + (gradeOf(card) ? ' graded' : ''), text: condTag, title: card.cond })),
     h('span', { class: 'name', text: card.name }),
     sub && h('span', { class: 'sub', text: sub }),
     priceText(card) && h('span', { class: 'price', text: priceText(card) }),
@@ -114,7 +116,7 @@ async function openSheet(card, mode) {
     let full = card;
     try { full = await api.pkDetail(card.id, card.lang); } catch { full = { ...card, brief: false }; }
     if (token === sheetToken && sheet.open) renderSheet(full, mode, false);
-  } else if (card.g === 'y' && !card.sets && mode !== 'view') {
+  } else if (card.g === 'y' && !card.sets && mode !== 'view' && !isOwn(card)) {
     // Las ediciones no se guardan con la carta: se piden al abrir la ficha.
     const full = (await api.fetchByIds('y', [card]).catch(() => []))[0];
     if (full && token === sheetToken && sheet.open) renderSheet({ ...card, sets: full.sets, base: full.base }, mode, false);
@@ -123,10 +125,19 @@ async function openSheet(card, mode) {
 
 // Enlaces para contrastar el precio fuera de la app. Se busca por el nombre en
 // inglés cuando se conoce, que es como lo listan esas tiendas.
-function priceLinks(card) {
+// grade: «PSA 10» si la copia está gradeada; se añade donde se venden gradeadas.
+function priceLinks(card, grade = '') {
   const q = encodeURIComponent([card.g === 'm' && card.alt ? card.alt : card.name, card.g !== 'm' && card.num].filter(Boolean).join(' '));
+  const gq = grade ? '+' + encodeURIComponent(grade) : '';
   const game = { p: ['pokemon', 'Pokemon', 'pokemon'], m: ['magic', 'Magic', 'mtg'], y: ['yugioh', 'YuGiOh', 'yugioh'] }[card.g];
   if (!game) return [];
+  if (grade) {
+    return [
+      ['eBay vendidos', 'https://www.ebay.com/sch/i.html?LH_Sold=1&LH_Complete=1&_nkw=' + q + '+' + game[2] + gq, 'Ventas reales de ' + grade + ': mira varias, no una sola'],
+      ['PriceCharting', 'https://www.pricecharting.com/search-products?type=prices&q=' + q + '+' + game[2], 'Precio por nota (PSA, BGS, CGC) e historial'],
+      ['TCGplayer', 'https://www.tcgplayer.com/search/' + game[0] + '/product?q=' + q, 'La misma carta sin gradear, como suelo'],
+    ];
+  }
   return [
     ['TCGplayer', 'https://www.tcgplayer.com/search/' + game[0] + '/product?q=' + q, 'Referencia principal para cartas sueltas en inglés'],
     ['PriceCharting', 'https://www.pricecharting.com/search-products?type=prices&q=' + q + '+' + game[2], 'Cartas graduadas (PSA/CGC) e historial'],
@@ -137,18 +148,21 @@ function priceLinks(card) {
 
 function renderSheet(card, mode, loading) {
   const owned = mode === 'add' ? store.get(itemKey(card)) : null;
-  // cur: la carta tal como se guardará. En Yu-Gi-Oh! cambia al elegir edición.
+  // cur: la carta tal como se guardará. Cambia al elegir edición (Yu-Gi-Oh!) o idioma (Pokémon).
   let cur = card;
+  let grade = mode === 'add' ? '' : gradeOf(card); // «PSA 10», para los enlaces de comparación
+  const title = h('h2', { text: card.name });
   const info = h('p', { class: 'muted' });
   const priceP = h('p', { class: 'prices' });
   const links = h('ul', {});
   const paint = () => {
     const c = cur;
-    info.textContent = [GAMES[c.g], c.set, c.num && '#' + c.num, c.g !== 'y' && c.lang && c.lang.toUpperCase()].filter(Boolean).join(' · ');
+    title.textContent = c.name;
+    info.textContent = [GAMES[c.g], c.set, c.num && '#' + c.num, c.g !== 'y' && !isOwn(c) && c.lang && c.lang.toUpperCase()].filter(Boolean).join(' · ');
     const prices = [c.eur != null && 'Cardmarket ≈ ' + money(c.eur, 'EUR'), c.usd != null && 'TCGplayer ≈ ' + money(c.usd, 'USD')].filter(Boolean);
     if (settings.cur !== 'EUR') prices.reverse(); // primero, la fuente que se usa para el valor
     priceP.textContent = loading ? 'Cargando datos y precio…' : (prices.join('  ·  ') || 'Sin precio de mercado disponible');
-    links.replaceChildren(...priceLinks(c).map(([name, url, note]) => h('li', {},
+    links.replaceChildren(...priceLinks(c, grade).map(([name, url, note]) => h('li', {},
       h('a', { href: url, target: '_blank', rel: 'noopener', text: name }), h('span', { class: 'muted', text: ' ' + note }))));
   };
   paint();
@@ -156,9 +170,9 @@ function renderSheet(card, mode, loading) {
   const body = h('div', { class: 'sheet-body' },
     h('button', { class: 'close', type: 'button', 'aria-label': 'Cerrar', text: '×', onclick: () => sheet.close() }),
     card.imgLarge || card.img
-      ? h('img', { class: 'big', src: card.imgLarge || card.img, alt: card.name })
+      ? h('img', { class: 'big', src: card.imgLarge || card.img, alt: card.name, onerror: e => e.target.replaceWith(h('div', { class: 'noimg big', text: 'Sin imagen' })) })
       : h('div', { class: 'noimg big', text: 'Sin imagen' }),
-    h('h2', { text: card.name }),
+    title,
     info,
     card.alt && h('p', { class: 'muted', text: card.alt }),
     priceP,
@@ -166,12 +180,14 @@ function renderSheet(card, mode, loading) {
     h('details', { class: 'compare' },
       h('summary', { text: 'Comparar precio en otras webs' }),
       links,
-      h('p', { class: 'muted', text: 'El valor de la app es orientativo y no tiene en cuenta el estado ni si la carta está graduada.' })));
+      h('p', { class: 'muted', text: 'El precio de mercado es orientativo y es el de la carta suelta, sin gradear. Si la tuya está gradeada, mira ventas reales y escribe su valor a mano.' })));
 
   if (mode === 'view') {
     body.append(h('dl', { class: 'facts' },
       h('dt', { text: 'Cantidad' }), h('dd', { text: String(card.qty) }),
       h('dt', { text: 'Estado' }), h('dd', { text: card.cond }),
+      grade && [h('dt', { text: 'Gradeo' }), h('dd', { text: grade })],
+      card.val && [h('dt', { text: 'Valor según su dueño' }), h('dd', { text: money(card.val, card.valCur || 'EUR') })],
       h('dt', { text: 'Disponibilidad' }), h('dd', { text: STATUS[card.st] }),
       card.ask && card.st >= 2 && [h('dt', { text: 'Precio que pide' }), h('dd', { text: askText(card) })]));
   } else {
@@ -191,12 +207,32 @@ function renderSheet(card, mode, loading) {
     st.addEventListener('change', syncAsk);
     syncAsk();
 
-    // Con varias copias, el estado nuevo se puede aplicar solo a algunas: el
-    // resto se queda como estaba, en una entrada aparte.
+    // Gradeo: empresa y nota. Una copia gradeada va en su propia entrada.
+    const gr = h('select', {}, h('option', { value: '', text: 'Sin gradear' }), GRADERS.map(g => h('option', { value: g, text: g })));
+    const gn = h('select', {}, GRADES.map(g => h('option', { value: g, text: g })));
+    if (mode === 'edit' && grade) { gr.value = card.gr; gn.value = card.gn; }
+    const gnField = h('label', { class: 'field grow' }, 'Nota', gn);
+    const val = h('input', { type: 'number', min: '0', step: '0.01', inputMode: 'decimal', placeholder: 'Opcional' });
+    if (mode === 'edit' && card.val) val.value = String(Math.round(convert(card.val, card.valCur || 'EUR', settings.cur) * 100) / 100);
+    const valHint = h('span', { class: 'hint' });
+    const syncGrade = () => {
+      grade = gr.value ? gr.value + ' ' + gn.value : '';
+      gnField.hidden = !gr.value;
+      valHint.textContent = gr.value
+        ? 'No hay precio de mercado para cartas gradeadas: mira ventas reales en «Comparar precio» y escríbelo aquí.'
+        : 'Si lo rellenas, sustituye al precio de mercado en tu colección.';
+      paint();
+      syncSome();
+    };
+    gr.addEventListener('change', syncGrade);
+    gn.addEventListener('change', syncGrade);
+
+    // Con varias copias, el cambio de estado o de gradeo se puede aplicar solo a
+    // algunas: el resto se queda como estaba, en una entrada aparte.
     const some = h('select', {});
-    const someField = h('label', { class: 'field' }, '¿A cuántas copias cambias el estado?', some);
-    const syncSome = () => {
-      const show = mode === 'edit' && qty > 1 && cond.value !== card.cond;
+    const someField = h('label', { class: 'field' }, '¿A cuántas copias aplicas el cambio?', some);
+    function syncSome() {
+      const show = mode === 'edit' && qty > 1 && (cond.value !== card.cond || grade !== gradeOf(card));
       someField.hidden = !show;
       if (!show) return;
       const prev = some.value;
@@ -204,8 +240,9 @@ function renderSheet(card, mode, loading) {
         ...Array.from({ length: Math.min(qty - 1, 30) }, (_, i) => h('option', { value: String(i + 1), text: i === 0 ? 'Solo a 1 copia' : 'A ' + (i + 1) + ' copias' })),
         h('option', { value: 'all', text: 'A las ' + qty + ' copias' }));
       some.value = [...some.options].some(o => o.value === prev) ? prev : '1';
-    };
+    }
     cond.addEventListener('change', syncSome);
+    syncGrade();
 
     // Yu-Gi-Oh!: la edición decide el precio. Sin elegir, vale el general de la carta.
     let edField = null;
@@ -220,9 +257,26 @@ function renderSheet(card, mode, loading) {
       edField = h('label', { class: 'field' }, 'Edición (' + sets.length + ')', ed);
     }
 
+    // Pokémon: la misma carta en español y en inglés son entradas distintas.
+    if (card.g === 'p' && !isOwn(card) && card.lang !== 'ja' && !loading) {
+      const lg = h('select', {}, h('option', { value: 'es', text: 'Español' }), h('option', { value: 'en', text: 'Inglés' }));
+      lg.value = pkLangOf(card.lang);
+      lg.addEventListener('change', async () => {
+        const want = lg.value;
+        lg.disabled = true;
+        const fc = await api.pkDetail(card.id, want).catch(() => null);
+        lg.disabled = false;
+        if (!fc) { lg.value = pkLangOf(cur.lang); toast('Esta carta no está en ese idioma en la base de datos'); return; }
+        cur = { ...cur, lang: want, name: fc.name, set: fc.set || cur.set, num: fc.num || cur.num, eur: fc.eur ?? cur.eur, usd: fc.usd ?? cur.usd };
+        paint();
+      });
+      edField = h('label', { class: 'field' }, 'Idioma de la carta', lg);
+    }
+
     const values = () => ({
       ...cur, brief: undefined, qty, cond: cond.value, st: Number(st.value),
       ask: Number(st.value) >= 2 ? parseFloat(ask.value) || null : null, askCur: settings.cur,
+      gr: gr.value, gn: gr.value ? gn.value : '', val: parseFloat(val.value) || null, valCur: settings.cur,
     });
 
     if (edField) body.append(edField);
@@ -233,7 +287,9 @@ function renderSheet(card, mode, loading) {
           qtyOut,
           h('button', { type: 'button', 'aria-label': 'Una más', text: '+', onclick: () => setQty(qty + 1) }))),
       h('label', { class: 'field' }, 'Estado de la carta', cond),
+      h('div', { class: 'row pair' }, h('label', { class: 'field grow' }, 'Gradeo', gr), gnField),
       someField,
+      h('label', { class: 'field' }, 'Valor de esta copia (' + settings.cur + ')', val, valHint),
       h('label', { class: 'field' }, 'Disponibilidad', st),
       askField);
 
@@ -246,11 +302,11 @@ function renderSheet(card, mode, loading) {
           toast(ok ? 'Añadida a tu colección' : 'No se pudo guardar (almacenamiento lleno o bloqueado)');
           sheet.close();
           updateCount();
+          if (currentTab === 'col') renderCollection();
         },
       }));
     } else {
       const key = itemKey(card);
-      syncSome();
       body.append(h('div', { class: 'row' },
         h('button', {
           class: 'btn primary grow', type: 'button', text: 'Guardar',
@@ -260,7 +316,7 @@ function renderSheet(card, mode, loading) {
             if (n >= qty) {
               store.update(key, v);
             } else {
-              // n copias pasan al estado nuevo; las demás conservan el que tenían.
+              // n copias reciben el cambio; las demás se quedan como estaban.
               store.update(key, { ...card, qty: qty - n });
               store.add({ ...v, qty: n });
             }
@@ -272,7 +328,7 @@ function renderSheet(card, mode, loading) {
         h('button', {
           class: 'btn danger', type: 'button', text: 'Eliminar',
           onclick: () => {
-            if (!confirm('¿Eliminar «' + card.name + '» (' + card.cond + ') de tu colección?')) return;
+            if (!confirm('¿Eliminar «' + card.name + '» (' + (gradeOf(card) || card.cond) + ') de tu colección?')) return;
             store.remove(key);
             sheet.close();
             renderCollection();
@@ -281,6 +337,38 @@ function renderSheet(card, mode, loading) {
     }
   }
   sheet.replaceChildren(body);
+}
+
+// Carta que no sale en ninguna base de datos: se escriben sus datos y pasa a la
+// ficha normal para ponerle cantidad, estado, gradeo y valor.
+function openCustom(name = '') {
+  sheetToken++;
+  const g = h('select', {}, Object.entries(GAMES).map(([k, v]) => h('option', { value: k, text: v })));
+  g.value = settings.game === 'auto' ? 'p' : settings.game;
+  const nm = h('input', { type: 'text', maxLength: 120, value: name, autocomplete: 'off' });
+  const set = h('input', { type: 'text', maxLength: 120, autocomplete: 'off', placeholder: 'Opcional' });
+  const num = h('input', { type: 'text', maxLength: 20, autocomplete: 'off', placeholder: 'Opcional' });
+  const msg = h('p', { class: 'status' });
+  const form = h('form', { class: 'sheet-body' },
+    h('button', { class: 'close', type: 'button', 'aria-label': 'Cerrar', text: '×', onclick: () => sheet.close() }),
+    h('h2', { text: 'Añadir carta a mano' }),
+    h('p', { class: 'muted', text: 'Para cartas que no salen al escanear ni al buscar. No tendrá imagen ni precio de mercado; el valor lo escribes tú en el paso siguiente.' }),
+    h('label', { class: 'field' }, 'Juego', g),
+    h('label', { class: 'field' }, 'Nombre de la carta', nm),
+    h('label', { class: 'field' }, 'Expansión', set),
+    h('label', { class: 'field' }, 'Número o código', num),
+    msg,
+    h('button', { class: 'btn primary block', type: 'submit', text: 'Continuar' }));
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    if (nm.value.trim().length < 2) { msg.textContent = 'Escribe el nombre de la carta.'; nm.focus(); return; }
+    renderSheet({
+      g: g.value, id: 'x-' + Date.now().toString(36), lang: 'en', name: nm.value.trim(), alt: '',
+      set: set.value.trim(), num: num.value.trim(), img: '', imgLarge: '', eur: null, usd: null, url: '',
+    }, 'add', false);
+  });
+  sheet.replaceChildren(form);
+  if (!sheet.open) sheet.showModal();
 }
 
 /* ---------- escanear y buscar ---------- */
@@ -371,7 +459,12 @@ function queryTries(text) {
   const byLength = ws.filter(w => w.length >= 4).sort((x, y) => y.length - x.length).slice(0, 3);
   // La «V» final en cursiva a veces se lee como «y» o «v» pegada: «Raichuy» → «Raichu V».
   const asV = text.replace(/(\p{Ll})[yvY]$/u, '$1 V');
-  return [text, split, asV, ws.filter(w => w.length > 2).join(' '), ...byLength]
+  // Una letra mal leída («DARK MIAGICIAN»): si el texto no es el nombre de
+  // ninguna carta conocida pero se parece mucho a uno, se prueba ese nombre
+  // antes de caer en las palabras sueltas, que traen cartas que no son.
+  const close = nameMatches(text, indexGames());
+  const fuzzy = close.length && close[0].d > 0 ? close.map(x => x.name) : [];
+  return [text, split, asV, ...fuzzy, ws.filter(w => w.length > 2).join(' '), ...byLength]
     .filter((t, i, a) => t && a.findIndex(x => norm(x) === norm(t)) === i);
 }
 
@@ -391,6 +484,8 @@ async function runSearch(text, hintNum, pkLang) {
     : 'Sin resultados para «' + text + '». Corrige el nombre y vuelve a buscar.';
   if (failed.length) msg += ' No se pudo consultar: ' + failed.join(', ') + '.';
   scanStatus(msg);
+  $('#searchNote').textContent = ranked.length ? '' : msg; // con la cámara apagada el aviso de arriba no se ve
+  $('#addOwn').hidden = false;
 }
 
 // Miniatura de lo que se ha capturado: si la lectura falla, se ve por qué.
@@ -462,7 +557,8 @@ const INDEX_LANG = { j: 'ja', s: 'es' };
 function indexImage(g, meta) {
   const id = meta[0];
   if (g === 'p') return 'https://assets.tcgdex.net/en/' + meta[3] + '/low.webp';
-  if (g === 'j') return 'https://assets.tcgdex.net/ja/' + meta[3] + '/low.webp';
+  // «L:…»: la imagen no está en TCGdex sino en Limitless (no se puede comparar desde la web).
+  if (g === 'j') return meta[3].startsWith('L:') ? api.jaImage(meta[3].slice(2)) : 'https://assets.tcgdex.net/ja/' + meta[3] + '/low.webp';
   if (g === 'm' || g === 's') return 'https://cards.scryfall.io/small/front/' + id[0] + '/' + id[1] + '/' + id + '.jpg';
   return ''; // Yu-Gi-Oh!: su servicio de imágenes no deja compararlas desde la web
 }
@@ -487,7 +583,12 @@ function codeStrip(canvas, r, left) {
 
 async function fullCard(c) {
   if (c.g === 'p') {
-    if (c.lang === 'ja') return api.pkDetail(c.id, 'ja');
+    if (c.lang === 'ja') {
+      const fc = await api.pkDetail(c.id, 'ja');
+      // La imagen del índice está comprobada; la de la ficha puede ser una suposición.
+      if (c.img && (fc.guess || !fc.img)) { fc.img = c.img; fc.imgLarge = c.imgLarge || c.img; }
+      return fc;
+    }
     return (await api.pkDetail(c.id, settings.pkLang).catch(() => null)) || api.pkDetail(c.id, 'en');
   }
   return (await api.fetchByIds(c.g, [{ id: c.id, art: c.art }], true))[0];
@@ -500,7 +601,12 @@ async function identifyByImage(canvas, guideCanvas) {
   const skip = c => auto.rejected.has(keyOf({ g: c.g, id: c.id, lang: c.lang || settings.pkLang }));
   const found = findCards(canvas, indexGames(), 12);
   if (!found.length) return null;
-  const cands = found.map(f => ({ g: INDEX_GAME[f.g] || f.g, lang: INDEX_LANG[f.g] || '', en: f.g === 's' ? f.meta[3] || '' : '', art: f.g === 'y' ? f.meta[2] || '' : '', id: f.meta[0], name: f.meta[1], num: f.g === 'y' ? '' : f.meta[2], img: indexImage(f.g, f.meta), coarse: f.score, rect: f.rect }));
+  // Cartas claras y de poco color (marco blanco, borde negro) se parecen a
+  // cientos de otras a esta escala: si muchas cartas distintas empatan arriba,
+  // la imagen no sirve para decidir y se pasa a leer el nombre, sin proponer.
+  const tied = new Set(found.filter(f => found[0].score - f.score < 0.012).map(f => norm(f.g === 's' ? f.meta[3] || f.meta[1] : f.meta[1])));
+  if (tied.size >= 6) return null;
+  const cands = found.map(f => ({ g: INDEX_GAME[f.g] || f.g, lang: INDEX_LANG[f.g] || '', en: f.g === 's' ? f.meta[3] || '' : '', art: f.g === 'y' ? f.meta[2] || '' : '', id: f.meta[0], name: f.meta[1], num: f.g === 'y' ? '' : f.meta[2], img: indexImage(f.g, f.meta), blind: f.g === 'j' && f.meta[3].startsWith('L:'), imgLarge: f.g === 'j' && f.meta[3].startsWith('L:') ? api.jaImage(f.meta[3].slice(2), 'LG') : '', coarse: f.score, rect: f.rect }));
   // Si la que más se parece es la que se acaba de descartar, no se propone
   // otra por imagen (saldría una parecida equivocada): se pasa a leer el nombre.
   if (skip(cands[0])) return null;
@@ -508,6 +614,7 @@ async function identifyByImage(canvas, guideCanvas) {
   // escala, así que la imagen no dice el idioma. Lo decide el nombre leído, y
   // las del otro idioma dejan de competir.
   let unsure = false;
+  let nameRead; // nombre leído durante la decisión, si hizo falta (se reutiliza al final)
   const first = cands[0];
   if (first.g === 'm' && first.coarse >= 0.8) {
     const enName = norm(first.lang === 'es' ? first.en : first.name);
@@ -516,9 +623,13 @@ async function identifyByImage(canvas, guideCanvas) {
     const en = cands.filter(c => pair(c) && c.lang !== 'es');
     if (es.length && en.length) {
       const r = auto.engine && guideCanvas ? await readName(guideCanvas).catch(() => null) : null;
+      nameRead = r;
       const read = r && r.name ? api.words(norm(r.name)).filter(w => w.length >= 4) : [];
       const hits = c => read.filter(w => norm(c.name).includes(w)).length;
-      const lang = hits(es[0]) > hits(en[0]) ? 'es' : hits(en[0]) > hits(es[0]) ? 'en' : '';
+      // «Serra Angel» / «Ángel de Serra» comparten palabras: desempata el nombre entero.
+      const whole = c => (r && r.name && norm(r.name) === norm(c.name) ? 1 : 0);
+      const edge = hits(es[0]) - hits(en[0]) || whole(es[0]) - whole(en[0]);
+      const lang = edge > 0 ? 'es' : edge < 0 ? 'en' : '';
       unsure = !lang; // sin lectura clara se propone la más parecida, sin confirmar
       const drop = new Set(lang === 'es' || (!lang && first.lang === 'es') ? en : es);
       cands.splice(0, cands.length, ...cands.filter(c => !drop.has(c)));
@@ -544,7 +655,10 @@ async function identifyByImage(canvas, guideCanvas) {
   const withImg = cands.filter(c => c.img);
   const rough = cands.map(c => ({ card: c, score: c.coarse, rect: c.rect }));
   const sure = cands[0].img && rough[0].score >= 0.88 && clear(rough, 0.88) && (!rough[1] || rough[0].score - rough[1].score >= 0.1);
-  let scored = sure ? rough : withImg.length ? await matchCards(canvas, withImg, [withImg[0].rect]).catch(() => []) : [];
+  // Si entre las primeras hay una japonesa cuya imagen no se puede comparar,
+  // la comparación fina la dejaría fuera: se decide por la ilustración.
+  const blind = cands.some(c => c.blind && cands[0].coarse - c.coarse < 0.06);
+  let scored = sure ? rough : blind ? [] : withImg.length ? await matchCards(canvas, withImg, [withImg[0].rect]).catch(() => []) : [];
   if (!clear(scored, 0.74)) {
     scored = rough;
     if (scored[0].card.g !== 'y' || !clear(scored, 0.85)) scored = null;
@@ -557,7 +671,7 @@ async function identifyByImage(canvas, guideCanvas) {
     // Si lo que más se parece es una carta de otro juego, no es una de Pokémon en otro idioma.
     if (rough[0].card.g !== 'p' && rough[0].score >= 0.76) return null;
     const byArt = ix => findByArt(canvas, [ix], 6).map(f => ({
-      card: { g: 'p', lang: ix === 'j' ? 'ja' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(ix, f.meta), coarse: f.score, rect: f.rect },
+      card: { g: 'p', lang: ix === 'j' ? 'ja' : '', id: f.meta[0], name: f.meta[1], num: f.meta[2], img: indexImage(ix, f.meta), imgLarge: ix === 'j' && f.meta[3].startsWith('L:') ? api.jaImage(f.meta[3].slice(2), 'LG') : '', coarse: f.score, rect: f.rect },
       score: f.score, rect: f.rect,
     }));
     const gapOf = list => { const o = list.find(x => norm(x.card.name) !== norm(list[0].card.name)); return o ? list[0].score - o.score : 1; };
@@ -573,6 +687,7 @@ async function identifyByImage(canvas, guideCanvas) {
       // Mismo dibujo en los dos idiomas: decide el texto. El lector solo entiende
       // letras latinas, así que si no lee un nombre que encaje, es la japonesa.
       const r = auto.engine && guideCanvas ? await readName(guideCanvas).catch(() => null) : null;
+      nameRead = r;
       const read = r && r.name ? api.words(norm(r.name)).filter(w => w.length >= 4) : [];
       const latin = read.some(w => norm(en[0].card.name).includes(w));
       useJa = auto.engine ? !latin : ja[0].score >= en[0].score;
@@ -599,7 +714,7 @@ async function identifyByImage(canvas, guideCanvas) {
   const q = pick.card;
   const quick = {
     g: q.g, id: q.id, lang: q.lang || (q.g === 'p' ? settings.pkLang : 'en'), name: q.name, alt: q.en || '', set: '', num: q.num || '',
-    img: q.img, imgLarge: '', eur: null, usd: null, url: '',
+    img: q.img, imgLarge: q.imgLarge || '', eur: null, usd: null, url: '',
   };
   // El contorno se dibuja respecto al marco, no a toda la imagen.
   const gd = canvas.guide;
@@ -620,7 +735,32 @@ async function identifyByImage(canvas, guideCanvas) {
       return fc;
     });
   }
-  return { card: quick, exact, rect, full: full.catch(() => null) };
+  // Mientras la propuesta está en pantalla se lee el nombre impreso, para dos
+  // cosas: saber si una carta de Pokémon está en español o en inglés (el dibujo
+  // es el mismo) y retirar la propuesta si lo leído es otra carta conocida.
+  const weak = !sure && top.score < 0.86;
+  const latinPk = q.g === 'p' && q.lang !== 'ja';
+  const reading = nameRead !== undefined ? Promise.resolve(nameRead)
+    : auto.engine && guideCanvas && (latinPk || weak) ? readName(guideCanvas).catch(() => null) : Promise.resolve(null);
+  const fix = latinPk ? reading.then(r => (r && r.lang && r.lang !== quick.lang ? api.pkDetail(q.id, r.lang).catch(() => null) : null)) : null;
+  const doubt = weak ? reading.then(r => otherName(r, quick)) : null;
+  return { card: quick, exact, rect, full: full.catch(() => null), fix, doubt };
+}
+
+// Nombre de otra carta conocida, si lo leído en la carta no encaja con la
+// propuesta y sí con el nombre de otra (con una letra de margen). '' si no.
+function otherName(r, card) {
+  if (!r || !r.name) return '';
+  const flat = t => norm(t).replace(/[^a-z0-9]+/g, ' ').trim();
+  const read = flat(r.name);
+  if (read.replace(/ /g, '').length < 5) return '';
+  // Un nombre en japonés se queda vacío al quitarle lo que no son letras latinas.
+  const mine = [card.name, card.alt].map(flat).filter(Boolean);
+  const ws = read.split(' ').filter(w => w.length >= 4);
+  if (mine.some(n => n.includes(read) || read.includes(n) || ws.some(w => n.includes(w)))) return '';
+  // Sin nombre latino con el que comparar, solo vale una lectura exacta.
+  const known = nameMatches(r.name, indexGames()).find(k => k.d <= (mine.length ? 1 : 0));
+  return known && !mine.includes(flat(known.name)) ? known.name : '';
 }
 
 async function identify(r, found, canvas) {
@@ -762,10 +902,13 @@ function showLive(hit) {
 function propose(hit) {
   const el = $('#live');
   const c = hit.card;
-  const subOf = k => [GAMES[k.g], k.set, k.num && '#' + k.num].filter(Boolean).join(' · ') + (hit.exact ? '' : ' · edición sin confirmar');
+  // El idioma se muestra cuando ya llegó la ficha (hasta entonces es una suposición).
+  const langTag = k => k.g === 'p' && k.set && (k.lang === 'ja' ? 'JP' : k.lang === 'es' ? 'ES' : 'EN');
+  const subOf = k => [GAMES[k.g], langTag(k), k.set, k.num && '#' + k.num].filter(Boolean).join(' · ') + (hit.exact ? '' : ' · edición sin confirmar');
   const sub = subOf(c);
   auto.confirm = hit;
-  const answer = async yes => {
+  // read: nombre leído en la carta cuando no coincide con la propuesta.
+  const answer = async (yes, read = '') => {
     if (auto.confirm !== hit) return;
     auto.confirm = null;
     el.classList.remove('confirm', 'yes', 'no');
@@ -774,13 +917,20 @@ function propose(hit) {
     el.hidden = true;
     if (yes) {
       // La cámara queda libre ya; la carta se guarda en cuanto llega su ficha.
-      const full = hit.full ? await hit.full : null;
+      const full = (hit.fix && (await hit.fix)) || (hit.full ? await hit.full : null);
       addScanned(full ? { ...hit, card: full } : hit);
       return;
     }
     auto.rejected.add(keyOf(c));
-    auto.lastKey = ''; auto.lastName = norm(c.name); auto.pending = '';
+    auto.lastKey = ''; auto.lastName = norm(read || c.name); auto.pending = '';
     showLive(null); showLock(null); setGuide('');
+    if (read) {
+      scanStatus('En la carta pone «' + read + '», que no es la que iba a proponer. Elige la tuya abajo.');
+      chime([440]);
+      $('#q').value = read;
+      runSearch(read).catch(() => {});
+      return;
+    }
     scanStatus('Descartada. Si era otra edición, elígela abajo.');
     // Las demás ediciones quedan a mano sin volver a leer la carta.
     $('#q').value = c.name;
@@ -800,7 +950,7 @@ function propose(hit) {
   el.hidden = true; void el.offsetWidth; el.hidden = false;
   if (hit.full) {
     hit.full.then(fc => {
-      if (auto.confirm !== hit) return;
+      if (auto.confirm !== hit || hit.fixed) return;
       $('.live-price', el).textContent = (fc && priceText(fc)) || '—';
       if (fc) { $('.confirm-sub', el).textContent = subOf(fc); $('strong', el).textContent = fc.name; }
       // De Yu-Gi-Oh! el índice no trae imagen: llega con la ficha.
@@ -808,6 +958,18 @@ function propose(hit) {
       if (fc && fc.img && blank) blank.replaceWith(h('img', { src: fc.img, alt: '', draggable: false }));
     });
   }
+
+  // La carta está en el otro idioma: se cambia la ficha por la de ese idioma.
+  if (hit.fix) {
+    hit.fix.then(fc => {
+      if (!fc || auto.confirm !== hit) return;
+      hit.fixed = fc;
+      $('strong', el).textContent = fc.name;
+      $('.confirm-sub', el).textContent = subOf(fc);
+      $('.live-price', el).textContent = priceText(fc) || '—';
+    });
+  }
+  if (hit.doubt) hit.doubt.then(name => { if (name && auto.confirm === hit) answer(false, name); });
 
   let startX = null;
   let dx = 0;
@@ -1070,7 +1232,7 @@ function initScan() {
     else { showLive(null); showLock(null); setGuide(''); setScan('idle'); scanStatus(''); }
   });
 
-  $('#camStart').addEventListener('click', async () => {
+  $('#camBtn').addEventListener('click', async () => {
     try {
       // El sonido solo se puede activar desde un toque del usuario.
       if (!audio && (window.AudioContext || window.webkitAudioContext)) audio = new (window.AudioContext || window.webkitAudioContext)();
@@ -1103,6 +1265,7 @@ function initScan() {
   });
 
   $('#searchForm').addEventListener('submit', e => { e.preventDefault(); runSearch($('#q').value); });
+  $('#addOwn').addEventListener('click', () => openCustom($('#q').value.trim()));
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); });
 }
 
@@ -1129,24 +1292,67 @@ function renderCollection() {
 
   const count = all.reduce((s, it) => s + it.qty, 0);
   const value = all.reduce((s, it) => s + (priceVal(it) || 0) * it.qty, 0);
-  const noPrice = all.filter(it => it.eur == null && it.usd == null).length;
+  const noPrice = all.filter(it => priceVal(it) == null).length;
+  const graded = all.filter(it => gradeOf(it)).reduce((s, it) => s + it.qty, 0);
   $('#colSummary').replaceChildren(
-    h('strong', { text: count + (count === 1 ? ' carta' : ' cartas') }),
-    h('span', { text: all.length + ' distintas' }),
-    h('span', { text: 'Valor aprox. ' + formats[settings.cur].format(value) }),
-    ...(noPrice > 0 ? [h('span', { class: 'muted', text: noPrice + ' sin precio' })] : []));
+    h('span', { class: 'muted small', text: 'Valor aproximado' }),
+    h('strong', { text: formats[settings.cur].format(value) }),
+    h('span', { class: 'muted small', text: [count + (count === 1 ? ' carta' : ' cartas'), all.length + ' distintas', graded > 0 && graded + (graded === 1 ? ' gradeada' : ' gradeadas'), noPrice > 0 && noPrice + ' sin precio'].filter(Boolean).join(' · ') }));
 
   const sort = $('#colSort').value;
   const val = it => priceVal(it) ?? -1;
-  if (sort === 'new') list.reverse();
+  if (sort === 'new') list.sort((a, b) => b.ts - a.ts);
   else if (sort === 'price') list.sort((a, b) => val(b) - val(a));
   else if (sort === 'cheap') list.sort((a, b) => (priceVal(a) ?? Infinity) - (priceVal(b) ?? Infinity));
   else if (sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
   else if (sort === 'qty') list.sort((a, b) => b.qty - a.qty);
 
-  $('#colGrid').replaceChildren(...list.map(it => tile(it, () => openSheet(it, 'edit'))));
+  $('#colGrid').replaceChildren(...list.map(colTile));
   $('#colEmpty').hidden = list.length > 0;
   $('#colEmpty').textContent = all.length ? 'Ninguna carta coincide con el filtro.' : 'Todavía no hay cartas. Escanea la primera.';
+}
+
+// Carta de la colección con sus botones de una copia menos / una más.
+function colTile(it) {
+  const key = itemKey(it);
+  const step = d => {
+    const now = store.get(key);
+    if (!now) return;
+    if (now.qty + d < 1) {
+      if (!confirm('¿Quitar «' + now.name + '» de tu colección?')) return;
+      store.remove(key);
+    } else {
+      store.update(key, { ...now, qty: now.qty + d });
+    }
+    renderCollection();
+  };
+  return h('div', { class: 'cell' },
+    tile(it, () => openSheet(it, 'edit')),
+    h('div', { class: 'mini-step' },
+      h('button', { type: 'button', 'aria-label': 'Una copia menos de ' + it.name, text: '−', onclick: () => step(-1) }),
+      h('span', { text: '×' + it.qty }),
+      h('button', { type: 'button', 'aria-label': 'Una copia más de ' + it.name, text: '+', onclick: () => step(1) })));
+}
+
+// Hoja de cálculo: una fila por entrada, con el valor en la moneda elegida.
+function exportCsv() {
+  const cell = v => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const n2 = v => (v == null ? '' : (Math.round(v * 100) / 100).toFixed(2));
+  const rows = [['Juego', 'Nombre', 'Nombre en inglés', 'Expansión', 'Número', 'Idioma', 'Cantidad', 'Estado', 'Gradeo', 'Valor unitario (' + settings.cur + ')', 'Valor total (' + settings.cur + ')', 'Origen del valor', 'Disponibilidad', 'Precio pedido (' + settings.cur + ')']];
+  for (const it of store.all()) {
+    const v = priceVal(it);
+    rows.push([GAMES[it.g], it.name, it.alt, it.set, it.num, it.g === 'y' || isOwn(it) ? '' : it.lang.toUpperCase(), it.qty, it.cond, gradeOf(it),
+      n2(v), n2(v == null ? null : v * it.qty), v == null ? '' : it.val != null ? 'A mano' : 'Mercado',
+      STATUS[it.st], it.ask && it.st >= 2 ? n2(convert(it.ask, it.askCur || 'EUR', settings.cur)) : '']);
+  }
+  // Con la marca inicial, Excel abre bien las tildes.
+  download('\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'), 'text/csv;charset=utf-8', 'csv');
+}
+
+function download(text, type, ext) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: 'coleccion-tcg-' + new Date().toISOString().slice(0, 10) + '.' + ext });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 async function refreshPrices() {
@@ -1157,7 +1363,7 @@ async function refreshPrices() {
   let updated = 0;
   const failed = [];
   for (const g of Object.keys(GAMES)) {
-    const mine = store.all().filter(it => it.g === g);
+    const mine = store.all().filter(it => it.g === g && !isOwn(it)); // las escritas a mano no están en ninguna fuente
     if (!mine.length) continue;
     try {
       for (const fresh of await api.fetchByIds(g, mine)) {
@@ -1184,12 +1390,9 @@ function initCollection() {
   $('#colSort').addEventListener('change', renderCollection);
   $('#refreshPrices').addEventListener('click', refreshPrices);
 
-  $('#exportBtn').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify({ v: 1, items: store.all() })], { type: 'application/json' });
-    const a = h('a', { href: URL.createObjectURL(blob), download: 'coleccion-tcg-' + new Date().toISOString().slice(0, 10) + '.json' });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
+  $('#exportBtn').addEventListener('click', () => download(JSON.stringify({ v: 1, items: store.all() }), 'application/json', 'json'));
+  $('#csvBtn').addEventListener('click', exportCsv);
+  $('#addOwnCol').addEventListener('click', () => openCustom());
 
   $('#importInput').addEventListener('change', async e => {
     const file = e.target.files[0];
@@ -1234,7 +1437,11 @@ function initShare() {
     const url = location.origin + location.pathname + '#v=' + await encodeShare(
       { ...profile, cur: settings.cur },
       // Los precios pedidos viajan todos en la moneda elegida.
-      items.map(it => (it.ask ? { ...it, ask: Math.round(convert(it.ask, it.askCur || 'EUR', settings.cur) * 100) / 100 } : it)));
+      items.map(it => ({
+        ...it,
+        ask: it.ask ? Math.round(convert(it.ask, it.askCur || 'EUR', settings.cur) * 100) / 100 : it.ask,
+        val: it.val ? Math.round(convert(it.val, it.valCur || 'EUR', settings.cur) * 100) / 100 : it.val,
+      })));
     $('#linkOut').value = url;
     $('#openLink').href = url;
     $('#nativeShare').hidden = !navigator.share;
@@ -1298,16 +1505,18 @@ async function showShared(code) {
 
   const found = new Map();
   await Promise.all(Object.keys(GAMES).map(async g => {
-    const refs = data.items.filter(it => it.g === g);
+    const refs = data.items.filter(it => it.g === g && !isOwn(it));
     try {
       for (const c of await api.fetchByIds(g, refs)) found.set(keyOf(c), c);
     } catch { /* se muestran como no encontradas */ }
   }));
+  const blank = { alt: '', img: '', imgLarge: '', eur: null, usd: null, url: '' };
   sharedCards = data.items.map(it => ({
-    ...(found.get(keyOf(it)) || { g: it.g, id: it.id, lang: it.lang, name: 'Carta no encontrada', alt: '', set: it.id, num: '', img: '', imgLarge: '', eur: null, usd: null, url: '' }),
-    qty: it.qty, st: it.st, ask: it.ask, cond: it.cond,
+    ...(isOwn(it) ? { ...blank, g: it.g, id: it.id, lang: 'en', name: it.name, set: it.set, num: it.num }
+      : found.get(keyOf(it)) || { ...blank, g: it.g, id: it.id, lang: it.lang, name: 'Carta no encontrada', set: it.id, num: '' }),
+    qty: it.qty, st: it.st, ask: it.ask, askCur: it.askCur, cond: it.cond, gr: it.gr, gn: it.gn, val: it.val, valCur: it.valCur,
   }));
-  const missing = data.items.length - found.size;
+  const missing = data.items.filter(it => !isOwn(it) && !found.has(keyOf(it))).length;
   status.textContent = missing > 0 ? missing + ' cartas no se pudieron cargar.' : '';
   renderShared();
 }
@@ -1327,6 +1536,13 @@ function showTab(tab) {
   });
   if (tab !== 'scan') stopCamera();
   if (tab === 'col') renderCollection();
+  if (tab === 'share') {
+    const all = store.all();
+    const avail = all.filter(it => it.st > 0).length;
+    $('#shareCount').textContent = all.length
+      ? all.length + ' cartas distintas en tu colección; ' + (avail ? avail + ' marcadas para cambio o venta.' : 'ninguna marcada para cambio o venta todavía.')
+      : 'Tu colección está vacía: escanea alguna carta primero.';
+  }
 }
 
 function route() {

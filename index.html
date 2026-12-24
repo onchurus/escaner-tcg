@@ -14,15 +14,15 @@
 <meta name="apple-mobile-web-app-title" content="Escáner TCG">
 <!-- Versión: al publicar cambios, sube este número en las 6 apariciones de "?v=" (son 7) y en #ver.
      Así el navegador descarga los archivos nuevos en vez de usar los guardados. -->
-<link rel="stylesheet" href="css/styles.css?v=20">
+<link rel="stylesheet" href="css/styles.css?v=21">
 <script type="importmap">
 { "imports": {
-  "./js/app.js": "./js/app.js?v=20",
-  "./js/api.js": "./js/api.js?v=20",
-  "./js/store.js": "./js/store.js?v=20",
-  "./js/share.js": "./js/share.js?v=20",
-  "./js/scanner.js": "./js/scanner.js?v=20",
-  "./js/match.js": "./js/match.js?v=20"
+  "./js/app.js": "./js/app.js?v=21",
+  "./js/api.js": "./js/api.js?v=21",
+  "./js/store.js": "./js/store.js?v=21",
+  "./js/share.js": "./js/share.js?v=21",
+  "./js/scanner.js": "./js/scanner.js?v=21",
+  "./js/match.js": "./js/match.js?v=21"
 } }
 </script>
 </head>
@@ -30,7 +30,7 @@
 <header class="top">
   <h1>Escáner TCG</h1>
   <p id="topNote" class="top-note"></p>
-  <span id="ver" class="ver">v20</span>
+  <span id="ver" class="ver">v21</span>
 </header>
 
 <main>
@@ -53,7 +53,14 @@
         <button class="shutter" id="scanBtn" type="button" disabled aria-label="Capturar y elegir la edición a mano"></button>
         <label class="switch" title="Añade cada carta sin pulsar nada">Auto<input id="autoScan" type="checkbox"><span class="track"></span></label>
       </div>
-      <button class="btn primary cam-start" id="camStart" type="button">Activar cámara</button>
+      <div class="cam-off" id="camStart">
+        <ol class="tips">
+          <li>Pon la carta entera dentro del marco, sobre un fondo liso.</li>
+          <li>Con luz y sin reflejos: no hace falta pulsar nada.</li>
+          <li>Desliza la ficha a la derecha para añadirla, a la izquierda para descartarla.</li>
+        </ol>
+        <button class="btn primary" id="camBtn" type="button">Activar cámara</button>
+      </div>
     </div>
     <canvas id="seen" class="seen" hidden aria-label="Lo que ha visto el lector"></canvas>
 
@@ -75,12 +82,14 @@
       </label>
     </div>
 
+    <p id="searchNote" class="status" role="status"></p>
     <div id="results" class="grid"></div>
+    <button class="btn" id="addOwn" type="button" hidden>¿No aparece? Añádela a mano</button>
   </section>
 
   <!-- Colección -->
   <section id="view-col" class="view" hidden>
-    <div id="colSummary" class="summary"></div>
+    <div id="colSummary" class="col-head"></div>
     <div class="row col-tools">
       <input id="colFilter" type="search" placeholder="Buscar en mi colección" autocomplete="off" aria-label="Buscar en mi colección">
       <select id="colSort" aria-label="Ordenar">
@@ -94,11 +103,19 @@
     <div class="chips" id="colChips" role="group" aria-label="Filtro"></div>
     <div id="colGrid" class="grid"></div>
     <p id="colEmpty" class="empty" hidden>Todavía no hay cartas. Escanea la primera.</p>
-    <div class="row wrap">
-      <button class="btn" id="refreshPrices" type="button">Actualizar precios</button>
-      <button class="btn" id="exportBtn" type="button">Guardar copia</button>
-      <label class="btn">Cargar copia<input id="importInput" type="file" accept="application/json,.json" hidden></label>
-    </div>
+    <button class="btn" id="addOwnCol" type="button">Añadir una carta a mano</button>
+    <details class="more" id="colMore">
+      <summary>Precios, copia de seguridad y hoja de cálculo</summary>
+      <div class="more-list">
+        <button class="btn" id="refreshPrices" type="button">Actualizar precios</button>
+        <p class="muted small">Vuelve a consultar el precio de mercado de todas tus cartas. Los valores que escribiste a mano no cambian.</p>
+        <button class="btn" id="csvBtn" type="button">Exportar a hoja de cálculo (CSV)</button>
+        <p class="muted small">Una fila por carta, para abrir en Excel o Google Sheets.</p>
+        <button class="btn" id="exportBtn" type="button">Guardar copia</button>
+        <label class="btn">Cargar copia<input id="importInput" type="file" accept="application/json,.json" hidden></label>
+        <p class="muted small">La colección vive solo en este dispositivo: guarda una copia de vez en cuando.</p>
+      </div>
+    </details>
     <p id="colStatus" class="status" role="status" aria-live="polite"></p>
   </section>
 
@@ -106,6 +123,7 @@
   <section id="view-share" class="view" hidden>
     <h2>Comparte tu inventario</h2>
     <p class="muted">Quien abra el enlace verá tus cartas, su estado y si las cambias o las vendes. No puede modificar nada.</p>
+    <p id="shareCount" class="share-count"></p>
     <label class="field">Tu nombre o apodo
       <input id="pName" type="text" maxlength="40" autocomplete="nickname">
     </label>
