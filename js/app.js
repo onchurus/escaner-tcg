@@ -524,7 +524,9 @@ async function identify(r, found, canvas) {
   const texts = [r.name, tries[step] || r.name];
   const ranked = rank(list, texts, r.num);
   const top = ranked[0];
-  const sameName = c => texts.some(t => [norm(c.name), norm(c.alt)].includes(norm(t)));
+  // Sin signos: el lector no siempre ve comas, apóstrofos o guiones.
+  const plain = t => norm(t).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const sameName = c => texts.some(t => [plain(c.name), plain(c.alt)].includes(plain(t)));
   const want = r.num ? parseInt(r.num, 10) : NaN;
 
   // Primero, por imagen: entre las cartas cuyo nombre contiene lo leído se busca

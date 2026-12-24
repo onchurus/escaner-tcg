@@ -89,7 +89,9 @@ function locate(I, max = 2) {
         // Tres lados claros bastan: uno puede quedar tapado o fuera de la imagen.
         const s = l + r + t + b - Math.min(l, r, t, b) + 2 * Math.min(l, r, t, b);
         if (Math.min(t, b) < 3) continue;
-        found.push({ s, x0, y0, rw, rh });
+        // A igualdad de bordes gana el rectángulo mayor: el recuadro del dibujo
+        // también tiene bordes marcados, pero la carta es lo de fuera.
+        found.push({ s: s * (0.45 + 0.55 * (rh / h)), x0, y0, rw, rh });
       }
     }
   }
@@ -295,7 +297,10 @@ export function findCards(canvas, games, keep = 8) {
   // Un rectángulo que se sale de la imagen da una huella sin sentido.
   const inside = r => r.x > -0.03 && r.y > -0.03 && r.x + r.w < 1.03 && r.y + r.h < 1.03;
   const seen = locate(I);
-  const hints = seen.length ? [...seen, ...centred(seen.length > 1 ? [1, 0.72] : [1, 0.86, 0.72])] : centred([1, 0.86, 0.72, 0.6]);
+  // Un borde negro sobre fondo oscuro no se ve: se prueba también el rectángulo
+  // algo mayor, por si lo localizado era el marco interior de la carta.
+  const grow = (r, k) => ({ x: r.x - (r.w * (k - 1)) / 2, y: r.y - (r.h * (k - 1)) / 2, w: r.w * k, h: r.h * k });
+  const hints = seen.length ? [...seen, grow(seen[0], 1.1), ...centred(seen.length > 1 ? [1, 0.72] : [1, 0.86, 0.72])] : centred([1, 0.86, 0.72, 0.6]);
   const mk = rects => rects.filter(inside).map(rect => ({ rect, q: quant(describe(I, rect.x, rect.y, rect.w, rect.h, CW, CH)) }));
 
   // Pasada 1: pocas posiciones contra todas las cartas; se guardan las mejores.
