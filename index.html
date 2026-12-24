@@ -5,12 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1115">
 <title>Escáner TCG</title>
-<link rel="stylesheet" href="css/styles.css">
+<!-- Versión: al publicar cambios, sube este número en las 6 apariciones de "?v=" y en #ver.
+     Así el navegador descarga los archivos nuevos en vez de usar los guardados. -->
+<link rel="stylesheet" href="css/styles.css?v=4">
+<script type="importmap">
+{ "imports": {
+  "./js/app.js": "./js/app.js?v=4",
+  "./js/api.js": "./js/api.js?v=4",
+  "./js/store.js": "./js/store.js?v=4",
+  "./js/share.js": "./js/share.js?v=4",
+  "./js/scanner.js": "./js/scanner.js?v=4"
+} }
+</script>
 </head>
 <body>
 <header class="top">
   <h1>Escáner TCG</h1>
   <p id="topNote" class="top-note"></p>
+  <span id="ver" class="ver">v4</span>
 </header>
 
 <main>
@@ -21,17 +33,25 @@
     <div class="camera" id="camera">
       <video id="video" playsinline muted></video>
       <div class="guide" id="guide"><span>Encaja la carta en el marco</span></div>
+      <div class="live" id="live" hidden></div>
       <button class="btn primary cam-start" id="camStart" type="button">Activar cámara</button>
     </div>
 
+    <label class="check"><input id="autoScan" type="checkbox"> Escaneo automático: añade cada carta sin pulsar nada</label>
+
     <div class="row">
-      <button class="btn primary grow" id="scanBtn" type="button" disabled>Escanear carta</button>
+      <button class="btn grow" id="scanBtn" type="button" disabled>Escanear y elegir a mano</button>
       <label class="btn">Subir foto<input id="fileInput" type="file" accept="image/*" hidden></label>
     </div>
 
     <div class="seen-row">
       <canvas id="seen" class="seen" hidden aria-label="Lo que ha visto el lector"></canvas>
       <p id="scanStatus" class="status" role="status" aria-live="polite"></p>
+    </div>
+
+    <div id="session" hidden>
+      <div id="sessHead" class="summary"></div>
+      <div id="sessList" class="sess-list"></div>
     </div>
 
     <form id="searchForm" class="row">
@@ -102,6 +122,6 @@
 
 <dialog id="sheet" aria-label="Carta"></dialog>
 
-<script type="module" src="js/app.js"></script>
+<script type="module">import './js/app.js';</script>
 </body>
 </html>

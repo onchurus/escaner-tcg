@@ -119,7 +119,7 @@ function pkFull(c, lang) {
   card.brief = false;
   card.set = (c.set && c.set.name) || '';
   const total = c.set && c.set.cardCount && c.set.cardCount.official;
-  if (total) card.num = card.num + '/' + total;
+  if (total) { card.num = card.num + '/' + total; card.total = total; }
   const pr = c.pricing || {};
   if (pr.cardmarket) card.eur = price(pr.cardmarket.trend) ?? price(pr.cardmarket.avg);
   if (pr.tcgplayer) {
@@ -133,9 +133,11 @@ function pkFull(c, lang) {
 async function pkSearchLang(text, lang) {
   const q = words(text).join(' ');
   if (!q) return [];
-  const url = TCGDEX + lang + '/cards?name=' + encodeURIComponent(q) + '&pagination:itemsPerPage=60';
+  // Página grande: un nombre como «Pikachu» tiene más de cien ediciones y la
+  // que se busca por número tiene que venir en la lista.
+  const url = TCGDEX + lang + '/cards?name=' + encodeURIComponent(q) + '&pagination:itemsPerPage=250';
   const d = await getJSON(url);
-  return (Array.isArray(d) ? d : []).filter(c => !POCKET.test(c.id)).slice(0, 40).map(c => pkBrief(c, lang));
+  return (Array.isArray(d) ? d : []).filter(c => !POCKET.test(c.id)).map(c => pkBrief(c, lang));
 }
 
 async function pkSearch(text, lang) {

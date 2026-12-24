@@ -1,7 +1,7 @@
 import * as api from './api.js';
 import { store, keyOf, sanitizeItem, GAMES, COND, STATUS } from './store.js';
 import { encodeShare, decodeShare } from './share.js';
-import { Scanner, cardFromImage, readCard } from './scanner.js';
+import { Scanner, cardFromImage, readCard, readName, readNumber, warmUp } from './scanner.js';
 
 /* ---------- utilidades ---------- */
 
@@ -191,8 +191,8 @@ async function searchGame(g, tries, pkLang) {
   return { list: [], step: Infinity };
 }
 
-async function searchGames(tries, pkLang) {
-  const games = settings.game === 'auto' ? ['p', 'm', 'y'] : [settings.game];
+async function searchGames(tries, pkLang, onlyGame) {
+  const games = onlyGame ? [onlyGame] : settings.game === 'auto' ? ['p', 'm', 'y'] : [settings.game];
   const settled = await Promise.allSettled(games.map(g => searchGame(g, tries, pkLang)));
   const failed = games.filter((g, i) => settled[i].status === 'rejected').map(g => GAMES[g]);
   const ok = settled.filter(s => s.status === 'fulfilled').map(s => s.value);
@@ -231,19 +231,23 @@ function rank(list, texts, hintNum) {
   return list.map((c, i) => ({ c, i, s: score(c) })).sort((a, b) => b.s - a.s || a.i - b.i).map(x => x.c);
 }
 
+// El lector suele colar palabras de más o pegar el sufijo al nombre («MewtwoV»,
+// «Charizardex»): se prueba el texto tal cual, con el sufijo separado, sin las
+// palabras cortas y, por último, con las palabras más largas una a una.
+function queryTries(text) {
+  const ws = api.words(text);
+  const split = text.replace(/(\p{Ll})(VMAX|VSTAR|V|EX|GX|ex)(?=\s|$)/gu, '$1 $2');
+  const byLength = ws.filter(w => w.length >= 4).sort((x, y) => y.length - x.length).slice(0, 3);
+  return [text, split, ws.filter(w => w.length > 2).join(' '), ...byLength]
+    .filter((t, i, a) => t && a.findIndex(x => norm(x) === norm(t)) === i);
+}
+
 async function runSearch(text, hintNum, pkLang) {
   text = String(text).trim();
   if (text.length < 2) { scanStatus('Escribe al menos 2 letras.'); return; }
   const token = ++searchToken;
   scanStatus('Buscando «' + text + '»…');
-  // El lector suele colar palabras de más o pegar el sufijo al nombre («MewtwoV»,
-  // «Charizardex»): se prueba el texto tal cual, con el sufijo separado, sin las
-  // palabras cortas y, por último, con las palabras más largas una a una.
-  const ws = api.words(text);
-  const split = text.replace(/(\p{Ll})(VMAX|VSTAR|V|EX|GX|ex)(?=\s|$)/gu, '$1 $2');
-  const byLength = ws.filter(w => w.length >= 4).sort((x, y) => y.length - x.length).slice(0, 3);
-  const tries = [text, split, ws.filter(w => w.length > 2).join(' '), ...byLength]
-    .filter((t, i, a) => t && a.findIndex(x => norm(x) === norm(t)) === i);
+  const tries = queryTries(text);
   const { list, failed, step } = await searchGames(tries, pkLang);
   if (token !== searchToken) return;
   const used = tries[step] || text;
@@ -267,6 +271,7 @@ function showSeen(canvas) {
 
 async function doScan(canvas) {
   $('#scanBtn').disabled = true;
+  manualBusy = true; // el escaneo automático espera mientras tanto
   showSeen(canvas);
   try {
     const r = await readCard(canvas, scanStatus);
@@ -279,14 +284,190 @@ async function doScan(canvas) {
   } catch (e) {
     scanStatus('No se pudo leer la carta: ' + e.message);
   } finally {
+    manualBusy = false;
     $('#scanBtn').disabled = !scanner.active;
   }
+}
+
+/* ---------- escaneo automático ---------- */
+
+// Decide la carta sin preguntar. Solo acepta si el nombre leído coincide con el
+// de una carta; r = { name, lang, num, total }. Devuelve { card, exact } o null.
+// exact = la edición quedó confirmada por el número de coleccionista.
+async function identify(r) {
+  const tries = queryTries(r.name);
+  // Si la carta lleva rótulos de Pokémon («BASIC», «Evoluciona de…») no hace
+  // falta consultar los otros juegos: la respuesta llega antes.
+  const onlyGame = settings.game === 'auto' && r.lang ? 'p' : '';
+  const { list, step } = await searchGames(tries, r.lang, onlyGame);
+  if (!list.length) return null;
+  const texts = [r.name, tries[step] || r.name];
+  const ranked = rank(list, texts, r.num);
+  const top = ranked[0];
+  const sameName = c => texts.some(t => [norm(c.name), norm(c.alt)].includes(norm(t)));
+  if (!sameName(top)) return null;
+
+  const want = r.num ? parseInt(r.num, 10) : NaN;
+  const byNum = ranked.filter(c => c.g === top.g && sameName(c) && parseInt(c.num, 10) === want);
+  if (top.g === 'y') return { card: top, exact: true }; // sus datos van por carta, no por edición
+  if (top.g === 'm') return { card: byNum[0] || top, exact: byNum.length > 0 };
+
+  // Pokémon: la lista no trae expansión ni precio. Se piden las fichas de las
+  // candidatas y se elige la que tiene el mismo total («57/124»).
+  const pool = (byNum.length ? byNum : [top]).slice(0, 6);
+  const full = (await Promise.all(pool.map(c => api.pkDetail(c.id, c.lang).catch(() => null)))).filter(Boolean);
+  if (!full.length) return { card: { ...top, brief: undefined }, exact: false };
+  const byTotal = full.find(c => r.total && c.total === parseInt(r.total, 10));
+  return { card: byTotal || full[0], exact: !!byTotal || (byNum.length === 1 && full.length === 1) };
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const session = []; // cartas añadidas en esta sesión de escaneo: { key, card, exact }
+const auto = { running: false, pending: '', lastName: '', lastKey: '', gap: 0 };
+let manualBusy = false;
+let audio = null;
+let wakeLock = null;
+
+function beep() {
+  if (!audio) return;
+  try {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.frequency.value = 880;
+    gain.gain.value = 0.08;
+    osc.connect(gain).connect(audio.destination);
+    osc.start();
+    osc.stop(audio.currentTime + 0.09);
+  } catch { /* sin sonido */ }
+}
+
+function showLive(hit) {
+  const el = $('#live');
+  if (!hit) { el.hidden = true; return; }
+  const c = hit.card;
+  const sub = [GAMES[c.g], c.set, c.num && '#' + c.num].filter(Boolean).join(' · ');
+  el.replaceChildren(
+    c.img ? h('img', { src: c.img, alt: '' }) : h('div', { class: 'noimg' }),
+    h('div', { class: 'live-text' },
+      h('strong', { text: c.name }),
+      h('span', { text: sub + (hit.exact ? '' : ' · edición sin confirmar') })),
+    h('span', { class: 'live-price', text: priceText(c) || '—' }));
+  el.hidden = false;
+  $('#guide').classList.add('hit');
+  setTimeout(() => $('#guide').classList.remove('hit'), 700);
+}
+
+function renderSession() {
+  $('#session').hidden = session.length === 0;
+  const eur = session.reduce((s, x) => s + (x.card.eur || 0), 0);
+  const usdOnly = session.reduce((s, x) => s + (x.card.eur == null && x.card.usd ? x.card.usd : 0), 0);
+  $('#sessHead').replaceChildren(
+    h('strong', { text: session.length + (session.length === 1 ? ' carta escaneada' : ' cartas escaneadas') }),
+    h('span', { text: 'Total aprox. ' + EUR.format(eur) + (usdOnly ? ' + ' + USD.format(usdOnly) : '') }));
+  $('#sessList').replaceChildren(...session.map(x => {
+    const c = x.card;
+    const sub = [c.set, c.num && '#' + c.num].filter(Boolean).join(' · ') + (x.exact ? '' : ' · edición sin confirmar');
+    return h('div', { class: 'sess-row' },
+      h('button', {
+        class: 'sess-main', type: 'button',
+        onclick: () => { const it = store.get(x.key); if (it) openSheet(it, 'edit'); },
+      },
+        c.img ? h('img', { src: c.img, alt: '', loading: 'lazy' }) : h('div', { class: 'noimg' }),
+        h('span', { class: 'sess-text' }, h('strong', { text: c.name }), h('span', { text: sub })),
+        h('span', { class: 'price', text: priceText(c) || '—' })),
+      h('button', {
+        class: 'sess-undo', type: 'button', 'aria-label': 'Quitar ' + c.name, text: '×',
+        onclick: () => undoScan(x),
+      }));
+  }));
+}
+
+function undoScan(x) {
+  const it = store.get(x.key);
+  if (it) {
+    if (it.qty > 1) store.update(x.key, { ...it, qty: it.qty - 1 });
+    else store.remove(x.key);
+  }
+  session.splice(session.indexOf(x), 1);
+  renderSession();
+  updateCount();
+}
+
+function addScanned(hit) {
+  const ok = store.add({ ...hit.card, brief: undefined, qty: 1, cond: 'Near Mint', st: 0 });
+  if (!ok) { scanStatus('No se pudo guardar (almacenamiento lleno o bloqueado).'); return; }
+  session.unshift({ key: keyOf(hit.card), card: hit.card, exact: hit.exact });
+  renderSession();
+  updateCount();
+  showLive(hit);
+  beep();
+  scanStatus('Añadida: ' + hit.card.name + '. Pasa la siguiente carta.');
+}
+
+// Una pasada: leer el nombre, exigir dos lecturas iguales seguidas, identificar y añadir.
+async function autoTick() {
+  const canvas = scanner.capture();
+  const r = await readName(canvas);
+  if (!scanner.active || !settings.auto) return;
+  if (!r.name) {
+    // Varias pasadas sin texto = han retirado la carta: la siguiente puede ser otra copia de la misma.
+    if (++auto.gap >= 3) { auto.pending = ''; auto.lastName = ''; auto.lastKey = ''; showLive(null); }
+    return;
+  }
+  auto.gap = 0;
+  const name = norm(r.name);
+  if (name !== auto.pending) { auto.pending = name; return; }
+  if (name === auto.lastName) return; // la misma carta sigue bajo la cámara
+  auto.lastName = name;
+  showSeen(canvas);
+  scanStatus('Identificando «' + r.name + '»…');
+  const hit = await identify({ ...r, ...(await readNumber(canvas)) });
+  if (!hit) {
+    scanStatus('He leído «' + r.name + '» pero no encuentro esa carta. Búscala a mano abajo.');
+    $('#q').value = r.name;
+    return;
+  }
+  const key = keyOf(hit.card);
+  if (key === auto.lastKey) { scanStatus('Añadida: ' + hit.card.name + '. Pasa la siguiente carta.'); return; }
+  auto.lastKey = key;
+  addScanned(hit);
+}
+
+async function autoLoop() {
+  if (auto.running) return;
+  auto.running = true;
+  while (scanner.active && settings.auto) {
+    if (sheet.open || manualBusy || document.hidden) { await sleep(400); continue; }
+    try {
+      await autoTick();
+    } catch (e) {
+      scanStatus('El lector ha fallado: ' + e.message);
+      await sleep(2000);
+    }
+    await sleep(200);
+  }
+  auto.running = false;
+}
+
+async function startAuto() {
+  if (!scanner.active || !settings.auto) return;
+  scanStatus('Preparando el lector (la primera vez descarga unos 13 MB)…');
+  try {
+    await warmUp();
+  } catch (e) {
+    scanStatus('No se pudo cargar el lector: ' + e.message);
+    return;
+  }
+  scanStatus('Escaneo automático activo: pasa las cartas por el marco.');
+  autoLoop();
 }
 
 function stopCamera() {
   scanner.stop();
   $('#camStart').hidden = false;
   $('#scanBtn').disabled = true;
+  showLive(null);
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
 
 function initScan() {
@@ -297,12 +478,25 @@ function initScan() {
     store.setSettings(settings);
   });
 
+  $('#autoScan').checked = settings.auto;
+  $('#autoScan').addEventListener('change', e => {
+    settings.auto = e.target.checked;
+    store.setSettings(settings);
+    if (settings.auto) startAuto();
+    else { showLive(null); scanStatus(''); }
+  });
+
   $('#camStart').addEventListener('click', async () => {
     try {
+      // El sonido solo se puede activar desde un toque del usuario.
+      if (!audio && (window.AudioContext || window.webkitAudioContext)) audio = new (window.AudioContext || window.webkitAudioContext)();
       await scanner.start();
       $('#camStart').hidden = true;
       $('#scanBtn').disabled = false;
       scanStatus('');
+      // Pantalla encendida mientras se escanea con el móvil apoyado.
+      if (navigator.wakeLock) navigator.wakeLock.request('screen').then(l => { wakeLock = l; }).catch(() => {});
+      startAuto();
     } catch (e) {
       const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
       scanStatus(denied

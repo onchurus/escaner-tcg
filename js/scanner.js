@@ -117,8 +117,17 @@ function band(card, y0, y1) {
   return c;
 }
 
+// El motor no admite dos lecturas a la vez (el escaneo automático y el manual
+// pueden coincidir): se encadenan.
+let queue = Promise.resolve();
+function inTurn(job) {
+  const run = queue.then(job, job);
+  queue = run.catch(() => {});
+  return run;
+}
+
 async function readLines(engine, canvas) {
-  const res = await engine.ocr(canvas);
+  const res = await inTurn(() => engine.ocr(canvas));
   return (res.src || [])
     .filter(l => l.text && l.text.trim() && l.mean >= 0.6)
     .map(l => {
@@ -163,23 +172,34 @@ function pickName(lines) {
   return row.sort((a, b) => a.x - b.x).map(l => l.name).join(' ');
 }
 
-// card: canvas con la carta encuadrada. Devuelve { name, num, lang }.
-export async function readCard(card, onStatus) {
-  if (onStatus) onStatus('Preparando el lector (la primera vez descarga unos 13 MB)…');
+// Descarga y prepara el lector por adelantado (al abrir la cámara).
+export function warmUp() { return getEngine(); }
+
+// Nombre e idioma, leídos del 30 % superior (deja margen si la carta no está
+// bien encajada en el marco). card: canvas con la carta encuadrada.
+export async function readName(card) {
   const engine = await getEngine();
-
-  if (onStatus) onStatus('Leyendo la carta…');
-  // El 30 % superior deja margen si la carta no está bien encajada en el marco.
   const top = await readLines(engine, band(card, 0, 0.3));
-  const name = pickName(top);
   const all = top.map(l => l.text).join(' ');
-  const lang = ES_HINT.test(all) ? 'es' : EN_HINT.test(all) ? 'en' : '';
+  return { name: pickName(top), lang: ES_HINT.test(all) ? 'es' : EN_HINT.test(all) ? 'en' : '' };
+}
 
-  let num = '';
+// Número de coleccionista «057/124», leído del pie de la carta.
+export async function readNumber(card) {
   try {
+    const engine = await getEngine();
     const bottom = await readLines(engine, band(card, 0.84, 1));
     const m = bottom.map(l => l.text).join(' ').match(/(\d{1,3})\s*\/\s*(\d{2,3})/);
-    if (m) num = String(parseInt(m[1], 10));
-  } catch { /* el número es solo una ayuda para ordenar los resultados */ }
-  return { name, num, lang };
+    if (m) return { num: String(parseInt(m[1], 10)), total: String(parseInt(m[2], 10)) };
+  } catch { /* el número es solo una ayuda para afinar la edición */ }
+  return { num: '', total: '' };
+}
+
+// Devuelve { name, lang, num, total }.
+export async function readCard(card, onStatus) {
+  if (onStatus) onStatus('Preparando el lector (la primera vez descarga unos 13 MB)…');
+  await getEngine();
+  if (onStatus) onStatus('Leyendo la carta…');
+  const name = await readName(card);
+  return { ...name, ...(await readNumber(card)) };
 }

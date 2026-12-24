@@ -99,6 +99,7 @@ export const store = {
     return {
       game: ['auto', 'p', 'm', 'y'].includes(s.game) ? s.game : 'auto',
       pkLang: s.pkLang === 'en' ? 'en' : 'es',
+      auto: s.auto !== false,
     };
   },
   setSettings(s) { write(K_SETTINGS, s); },
