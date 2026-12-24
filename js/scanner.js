@@ -240,7 +240,7 @@ export async function readName(card) {
   const engine = await getEngine();
   const small = scaled(card, NAME_W);
   const boxes = await detect(engine, small);
-  if (!boxes.length) return { name: '', lang: '', foot: 1, box: null };
+  if (!boxes.length) return { name: '', lang: '', foot: 1, box: null, span: null };
   const foot = Math.max(...boxes.map(b => b.cy)) / small.height;
   // Solo se leen las cajas que pueden ser el nombre: las grandes que están más
   // arriba, y lo que comparte fila con ellas (el rótulo «BASIC» delata el idioma).
@@ -254,7 +254,9 @@ export async function readName(card) {
   const picked = pickName(lines);
   const b = picked.box;
   const box = b && { x: b.x / small.width, y: b.y / small.height, w: b.w / small.width, h: b.h / small.height };
-  return { name: picked.name, lang: ES_HINT.test(all) ? 'es' : EN_HINT.test(all) ? 'en' : '', foot, box };
+  // span: de dónde a dónde llega el texto, a lo ancho (sirve para situar la carta).
+  const span = { x0: Math.min(...boxes.map(q => q.x)) / small.width, x1: Math.max(...boxes.map(q => q.x + q.w)) / small.width };
+  return { name: picked.name, lang: ES_HINT.test(all) ? 'es' : EN_HINT.test(all) ? 'en' : '', foot, box, span };
 }
 
 // Número de coleccionista «057/124». Va en letra pequeña: se lee con más

@@ -2,6 +2,7 @@ import * as api from './api.js';
 import { store, keyOf, sanitizeItem, GAMES, COND, STATUS } from './store.js';
 import { encodeShare, decodeShare } from './share.js';
 import { Scanner, cardFromImage, readCard, readName, readNumber, warmUp, sigDiff } from './scanner.js';
+import { matchCards } from './match.js';
 
 /* ---------- utilidades ---------- */
 
@@ -173,31 +174,14 @@ const scanner = new Scanner($('#video'), $('#guide'));
 const scanStatus = msg => { $('#scanStatus').textContent = msg; };
 let searchToken = 0;
 
-const SHELF = [['auto', 'Todos', '★'], ['p', 'Pokémon', 'P'], ['m', 'Magic', 'M'], ['y', 'Yu-Gi-Oh!', 'Y']];
-
-// Estante de juegos: mosaicos grandes; el elegido queda resaltado y con su nombre encima.
 function renderGameChips() {
-  const all = store.all();
-  const count = g => all.filter(c => g === 'auto' || c.g === g).reduce((n, c) => n + (c.qty || 1), 0);
-  const cards = n => n + (n === 1 ? ' carta' : ' cartas');
-  const cur = SHELF.find(x => x[0] === settings.game) || SHELF[0];
-  $('#shelfTitle').textContent = (cur[0] === 'auto' ? 'Todos los juegos' : cur[1]) + ' · ' + cards(count(cur[0]));
-  $('#gameChips').replaceChildren(...SHELF.map(([g, label, sym]) => h('button', {
-    type: 'button', class: 'gtile g-' + g + (g === settings.game ? ' on' : ''),
-    'aria-pressed': String(g === settings.game),
-    onclick: e => {
-      settings.game = g;
-      store.setSettings(settings);
-      renderGameChips();
-      const on = $('#gameChips .on');
-      if (on && on.scrollIntoView) on.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-      auto.lastName = ''; auto.doneSig = null;
-      if ($('#q').value.trim()) runSearch($('#q').value);
-    },
-  },
-    h('span', { class: 'gsym', text: sym, 'aria-hidden': 'true' }),
-    h('span', { text: label }),
-    h('small', { text: cards(count(g)) }))));
+  chips($('#gameChips'), [['auto', 'Todos'], ['p', 'Pokémon'], ['m', 'Magic'], ['y', 'Yu-Gi-Oh!']], settings.game, g => {
+    settings.game = g;
+    store.setSettings(settings);
+    renderGameChips();
+    auto.lastName = ''; auto.doneSig = null;
+    if ($('#q').value.trim()) runSearch($('#q').value);
+  });
 }
 
 // Cada juego prueba las variantes del texto por orden hasta dar resultados.
@@ -336,7 +320,22 @@ function lookup(r) {
   return searchGames(queryTries(r.name), r.lang, onlyGame);
 }
 
-async function identify(r, found) {
+// Dónde puede estar la carta dentro de lo capturado: llenando el marco o, si se
+// leyó el nombre, entre el nombre (arriba) y el último texto (abajo).
+function cardHints(r, canvas) {
+  const hints = [{ x: 0, y: 0, w: 1, h: 1 }];
+  if (r.box && r.span) {
+    const cy = r.box.y + r.box.h / 2;
+    const hh = (r.foot - cy) / 0.9;
+    const w = (hh * 63 / 88) / (canvas.width / canvas.height);
+    if (hh > 0.3) hints.push({ x: (r.span.x0 + r.span.x1) / 2 - w / 2, y: cy - 0.055 * hh, w, h: hh });
+  }
+  return hints;
+}
+
+const imagePool = list => list.filter(c => c.img && c.g !== 'y').slice(0, 60);
+
+async function identify(r, found, canvas) {
   const tries = queryTries(r.name);
   const { list, step } = await (found || lookup(r));
   if (!list.length) return null;
@@ -344,9 +343,25 @@ async function identify(r, found) {
   const ranked = rank(list, texts, r.num);
   const top = ranked[0];
   const sameName = c => texts.some(t => [norm(c.name), norm(c.alt)].includes(norm(t)));
+  const want = r.num ? parseInt(r.num, 10) : NaN;
+
+  // Primero, por imagen: entre las cartas cuyo nombre contiene lo leído se busca
+  // la que más se parece a lo que ve la cámara. Así da igual que no se lea la
+  // «V» o el número. Solo vale si gana con margen claro.
+  if (canvas) {
+    // Con el número leído bastan las cartas que lo llevan: no hay que bajar más imágenes.
+    const numbered = imagePool(ranked.filter(c => parseInt(c.num, 10) === want));
+    const m = await matchCards(canvas, numbered.length ? numbered : imagePool(ranked), cardHints(r, canvas)).catch(() => []);
+    const total = x => x.score + (sameName(x.card) ? 0.08 : 0) + (want === parseInt(x.card.num, 10) ? 0.15 : 0);
+    m.sort((a, b) => total(b) - total(a));
+    if (m.length && m[0].score >= 0.48 && (m.length === 1 || total(m[0]) - total(m[1]) >= 0.08)) {
+      let card = m[0].card;
+      if (card.g === 'p') card = (await api.pkDetail(card.id, card.lang).catch(() => null)) || { ...card, brief: undefined };
+      return { card, exact: true, rect: m[0].rect };
+    }
+  }
   if (!sameName(top)) return null;
 
-  const want = r.num ? parseInt(r.num, 10) : NaN;
   const byNum = ranked.filter(c => c.g === top.g && sameName(c) && parseInt(c.num, 10) === want);
   if (top.g === 'y') return { card: top, exact: true }; // sus datos van por carta, no por edición
   if (top.g === 'm') return { card: byNum[0] || top, exact: byNum.length > 0 };
@@ -374,32 +389,37 @@ const SAME = 7;    // por debajo, la escena es la misma de antes
 
 const setScan = state => { document.body.dataset.scan = state; };
 
-function beep(freq = 880) {
+// Sonido corto y suave (dos notas que se apagan solas), no un pitido seco.
+function chime(notes = [784, 1175]) {
   if (!audio) return;
   try {
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.frequency.value = freq;
-    gain.gain.value = 0.08;
-    osc.connect(gain).connect(audio.destination);
-    osc.start();
-    osc.stop(audio.currentTime + 0.09);
+    const t0 = audio.currentTime;
+    notes.forEach((f, i) => {
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      const t = t0 + i * 0.07;
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.12, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
   } catch { /* sin sonido */ }
 }
 
-// Recuadro sobre el nombre leído. box: fracciones 0..1 del marco; kind: '' | 'ok' | 'ask'.
-function showLock(box, text, kind = '') {
+// Contorno sobre la carta. rect: fracciones 0..1 del marco; kind: 'ok' | 'ask'.
+function showLock(rect, _text, kind = 'ok') {
   const el = $('#lock');
-  if (!box) { el.hidden = true; return; }
-  const pad = 0.012;
-  el.style.left = Math.max(0, box.x - pad) * 100 + '%';
-  el.style.top = Math.max(0, box.y - pad) * 100 + '%';
-  el.style.width = Math.min(1, box.w + pad * 2) * 100 + '%';
-  el.style.height = (box.h + pad * 2) * 100 + '%';
-  $('#lockText').textContent = text;
-  el.className = 'lock' + (kind ? ' ' + kind : '');
-  if (el.hidden) el.hidden = false;
-  else if (!kind) { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; }
+  if (!rect) { el.hidden = true; return; }
+  el.style.left = rect.x * 100 + '%';
+  el.style.top = rect.y * 100 + '%';
+  el.style.width = rect.w * 100 + '%';
+  el.style.height = rect.h * 100 + '%';
+  el.className = 'lock ' + kind;
+  el.hidden = true; void el.offsetWidth; el.hidden = false;
 }
 
 function setGuide(kind) {
@@ -440,11 +460,9 @@ function showLive(hit) {
   el.replaceChildren(
     c.img ? h('img', { src: c.img, alt: '' }) : h('div', { class: 'noimg' }),
     h('div', { class: 'live-text' },
-      h('em', { text: 'REGISTRADA · Nº ' + String(session.length).padStart(3, '0') }),
       h('strong', { text: c.name }),
       h('span', { text: sub + (hit.exact ? '' : ' · edición sin confirmar') })),
     h('span', { class: 'live-price', text: priceText(c) || '—' }));
-  el.className = 'live ok';
   el.hidden = true; void el.offsetWidth; el.hidden = false; // repite la animación de entrada
 }
 
@@ -455,6 +473,7 @@ function renderSession(fresh) {
   $('#sessHead').replaceChildren(
     h('strong', { text: session.length + (session.length === 1 ? ' carta escaneada' : ' cartas escaneadas') }),
     h('span', { class: 'total', text: EUR.format(eur) + (usdOnly ? ' + ' + USD.format(usdOnly) : '') }));
+  $('#sessTotal').textContent = session.length ? EUR.format(eur) : '';
   $('#sessList').replaceChildren(...session.map((x, i) => {
     const c = x.card;
     const sub = [c.set, c.num && '#' + c.num].filter(Boolean).join(' · ') + (x.exact ? '' : ' · edición sin confirmar');
@@ -463,7 +482,6 @@ function renderSession(fresh) {
         class: 'sess-main', type: 'button',
         onclick: () => { const it = store.get(x.key); if (it) openSheet(it, 'edit'); },
       },
-        h('span', { class: 'sess-n', text: String(session.length - i).padStart(3, '0') }),
         c.img ? h('img', { src: c.img, alt: '', loading: 'lazy' }) : h('div', { class: 'noimg' }),
         h('span', { class: 'sess-text' }, h('strong', { text: c.name }), h('span', { text: sub })),
         h('span', { class: 'price', text: priceText(c) || '—' })),
@@ -483,7 +501,6 @@ function undoScan(x) {
   session.splice(session.indexOf(x), 1);
   renderSession();
   updateCount();
-  renderGameChips();
 }
 
 function addScanned(hit) {
@@ -492,12 +509,10 @@ function addScanned(hit) {
   session.unshift({ key: keyOf(hit.card), card: hit.card, exact: hit.exact });
   renderSession(true);
   updateCount();
-  renderGameChips();
   showLive(hit);
   setGuide('hit');
   flyToCollection(hit.card);
-  beep();
-  setTimeout(() => beep(1320), 90);
+  chime();
   scanStatus('Añadida: ' + hit.card.name + '. Pasa la siguiente carta.');
 }
 
@@ -525,13 +540,11 @@ async function autoTick(sig) {
   auto.gap = 0;
   const name = norm(r.name);
   if (name === auto.lastName) { settle(sig, 3000); return; } // la misma carta sigue bajo la cámara
-  showLock(r.box, r.name);
   showSeen(canvas);
-  scanStatus('Identificando «' + r.name + '»…');
   const found = lookup(r);
   found.catch(() => {});
   const numInfo = await readNumber(canvas, r.foot);
-  const hit = await identify({ ...r, ...numInfo }, found).catch(() => null);
+  const hit = await identify({ ...r, ...numInfo }, found, canvas).catch(() => null);
   if (!scanner.active || !settings.auto) return;
   if (!hit || !hit.exact) {
     if (name !== auto.pending) { auto.pending = name; return; } // se confirma con otra lectura
@@ -542,11 +555,10 @@ async function autoTick(sig) {
     $('#q').value = r.name;
     await runSearch(r.name, numInfo.num, r.lang);
     if ($('#results').children.length) {
-      scanStatus('«' + r.name + '»: no leo el número. Toca tu edición abajo o acerca la carta.');
-      showLock(r.box, '¿Qué edición?', 'ask');
+      scanStatus('«' + r.name + '»: elige tu edición en la lista de abajo.');
       setGuide('ask');
       setScan('ask');
-      beep(520);
+      chime([440]);
       $('#results').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } else {
       showLock(null);
@@ -558,7 +570,7 @@ async function autoTick(sig) {
   auto.hitSig = sig;
   settle(sig, 3000);
   const key = keyOf(hit.card);
-  showLock(r.box, hit.card.name, 'ok');
+  showLock(hit.rect || null, '', 'ok');
   setScan('hit');
   if (key === auto.lastKey) { scanStatus('Añadida: ' + hit.card.name + '. Pasa la siguiente carta.'); return; }
   auto.lastKey = key;
@@ -682,7 +694,6 @@ let colFilter = 'all';
 function updateCount() {
   const n = store.all().reduce((s, it) => s + it.qty, 0);
   $('#colCount').textContent = n ? String(n) : '';
-  renderGameChips();
 }
 
 function renderCollection() {
@@ -705,7 +716,7 @@ function renderCollection() {
     h('strong', { text: count + (count === 1 ? ' carta' : ' cartas') }),
     h('span', { text: all.length + ' distintas' }),
     h('span', { text: 'Valor aprox. ' + EUR.format(eur) + (usdOnly ? ' + ' + USD.format(usdOnly) : '') }),
-    noPrice > 0 && h('span', { class: 'muted', text: noPrice + ' sin precio' }));
+    ...(noPrice > 0 ? [h('span', { class: 'muted', text: noPrice + ' sin precio' })] : []));
 
   $('#colGrid').replaceChildren(...list.map(it => tile(it, () => openSheet(it, 'edit'))));
   $('#colEmpty').hidden = all.length > 0;

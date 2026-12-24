@@ -3,65 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1b1d22">
+<meta name="theme-color" content="#0c0c0e">
 <title>Escáner TCG</title>
-<!-- Versión: al publicar cambios, sube este número en las 6 apariciones de "?v=" y en #ver.
+<!-- Versión: al publicar cambios, sube este número en las 6 apariciones de "?v=" (son 7) y en #ver.
      Así el navegador descarga los archivos nuevos en vez de usar los guardados. -->
-<link rel="stylesheet" href="css/styles.css?v=6">
+<link rel="stylesheet" href="css/styles.css?v=7">
 <script type="importmap">
 { "imports": {
-  "./js/app.js": "./js/app.js?v=6",
-  "./js/api.js": "./js/api.js?v=6",
-  "./js/store.js": "./js/store.js?v=6",
-  "./js/share.js": "./js/share.js?v=6",
-  "./js/scanner.js": "./js/scanner.js?v=6"
+  "./js/app.js": "./js/app.js?v=7",
+  "./js/api.js": "./js/api.js?v=7",
+  "./js/store.js": "./js/store.js?v=7",
+  "./js/share.js": "./js/share.js?v=7",
+  "./js/scanner.js": "./js/scanner.js?v=7",
+  "./js/match.js": "./js/match.js?v=7"
 } }
 </script>
 </head>
 <body data-scan="idle">
 <header class="top">
-  <span class="lens" aria-hidden="true"></span>
-  <span class="leds" aria-hidden="true"><i></i><i></i><i></i></span>
   <h1>Escáner TCG</h1>
   <p id="topNote" class="top-note"></p>
-  <span id="ver" class="ver">v6</span>
+  <span id="ver" class="ver">v7</span>
 </header>
 
 <main>
   <!-- Escanear -->
   <section id="view-scan" class="view" hidden>
-    <p class="shelf-title" id="shelfTitle"></p>
-    <div class="shelf" id="gameChips" role="group" aria-label="Juego"></div>
-
-    <div class="dex">
-      <div class="camera" id="camera">
-        <video id="video" playsinline muted></video>
-        <div class="guide" id="guide">
-          <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
-          <div class="laser"></div>
-          <div class="lock" id="lock" hidden><span id="lockText"></span></div>
-          <span class="hint">Encaja la carta en el marco</span>
-        </div>
-        <div class="live" id="live" hidden></div>
-        <button class="btn primary cam-start" id="camStart" type="button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
-          Activar cámara
-        </button>
+    <div class="camera" id="camera">
+      <video id="video" playsinline muted></video>
+      <div class="cam-top">
+        <div class="chips" id="gameChips" role="group" aria-label="Juego"></div>
+        <span class="total-pill" id="sessTotal"></span>
       </div>
-
-      <div class="lcd">
-        <canvas id="seen" class="seen" hidden aria-label="Lo que ha visto el lector"></canvas>
-        <p id="scanStatus" class="status" role="status" aria-live="polite"></p>
+      <div class="guide" id="guide">
+        <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
+        <div class="lock" id="lock" hidden><span id="lockText"></span></div>
       </div>
-
-      <div class="controls">
-        <label class="switch" title="Añade cada carta sin pulsar nada">
-          <input id="autoScan" type="checkbox"><span class="track"></span>Auto
-        </label>
-        <button class="btn shot" id="scanBtn" type="button" disabled title="Lee la carta y te deja elegir la edición">Capturar</button>
-        <label class="btn">Foto<input id="fileInput" type="file" accept="image/*" hidden></label>
+      <div class="live" id="live" hidden></div>
+      <p id="scanStatus" class="cam-status" role="status" aria-live="polite"></p>
+      <div class="cam-bottom">
+        <label class="round" title="Subir una foto"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/></svg><input id="fileInput" type="file" accept="image/*" hidden></label>
+        <button class="shutter" id="scanBtn" type="button" disabled aria-label="Capturar y elegir la edición a mano"></button>
+        <label class="switch" title="Añade cada carta sin pulsar nada">Auto<input id="autoScan" type="checkbox"><span class="track"></span></label>
       </div>
+      <button class="btn primary cam-start" id="camStart" type="button">Activar cámara</button>
     </div>
+    <canvas id="seen" class="seen" hidden aria-label="Lo que ha visto el lector"></canvas>
 
     <div id="session" hidden>
       <div id="sessHead" class="summary"></div>
