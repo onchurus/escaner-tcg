@@ -72,6 +72,24 @@ export class Scanner {
     this.video.srcObject = null;
   }
 
+  // Huella diminuta del fotograma (en grises): sirve para saber si la imagen se
+  // mueve o si es la misma escena de antes, sin gastar una lectura completa.
+  signature() {
+    const v = this.video;
+    if (!v.videoWidth) return null;
+    if (!this.tiny) {
+      this.tiny = document.createElement('canvas');
+      this.tiny.width = 24;
+      this.tiny.height = 32;
+    }
+    const ctx = this.tiny.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(v, 0, 0, 24, 32);
+    const d = ctx.getImageData(0, 0, 24, 32).data;
+    const out = new Uint8Array(24 * 32);
+    for (let i = 0; i < out.length; i++) out[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+    return out;
+  }
+
   // Devuelve lo que cae dentro del marco guía (el vídeo usa object-fit: cover).
   // Primero se copia el fotograma entero y luego se recorta esa copia: en iPhone,
   // recortar directamente del vídeo devuelve una zona distinta de la que se ve.
@@ -101,6 +119,14 @@ export class Scanner {
     c.getContext('2d').drawImage(full, sx, sy, sw, sh, 0, 0, c.width, c.height);
     return c;
   }
+}
+
+// Diferencia media (0..255) entre dos huellas.
+export function sigDiff(a, b) {
+  if (!a || !b) return 255;
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+  return s / a.length;
 }
 
 // Foto subida: se toma el mayor rectángulo con proporción de carta, centrado.
@@ -194,23 +220,27 @@ function pickName(lines) {
     .filter(l => !EVOLVES.test(l.text))
     .map(l => ({ ...l, name: cleanName(l.text) }))
     .filter(l => (l.name.match(/\p{L}/gu) || []).length >= 3);
-  if (!cands.length) return '';
+  if (!cands.length) return { name: '', box: null };
   const maxH = Math.max(...cands.map(l => l.h));
   const best = cands.filter(l => l.h >= maxH * 0.7).reduce((a, b) => (b.cy < a.cy ? b : a));
   const row = cands.filter(l => Math.abs(l.cy - best.cy) < best.h * 0.6 && l.h > best.h * 0.6);
-  return row.sort((a, b) => a.x - b.x).map(l => l.name).join(' ');
+  row.sort((a, b) => a.x - b.x);
+  const x0 = row[0].x;
+  const x1 = Math.max(...row.map(l => l.x + l.w));
+  return { name: row.map(l => l.name).join(' '), box: { x: x0, y: best.cy - best.h / 2, w: x1 - x0, h: best.h } };
 }
 
 // Descarga y prepara el lector por adelantado (al abrir la cámara).
 export function warmUp() { return getEngine(); }
 
-// Nombre e idioma. card: canvas con lo capturado (la carta puede no llenarlo).
+// Nombre, idioma y dónde está el nombre (box, en fracciones 0..1 de la imagen,
+// para dibujar el recuadro encima de la cámara). card: canvas con lo capturado (la carta puede no llenarlo).
 // foot = altura (0..1) del texto más bajo: ahí está el pie de la carta.
 export async function readName(card) {
   const engine = await getEngine();
   const small = scaled(card, NAME_W);
   const boxes = await detect(engine, small);
-  if (!boxes.length) return { name: '', lang: '', foot: 1 };
+  if (!boxes.length) return { name: '', lang: '', foot: 1, box: null };
   const foot = Math.max(...boxes.map(b => b.cy)) / small.height;
   // Solo se leen las cajas que pueden ser el nombre: las grandes que están más
   // arriba, y lo que comparte fila con ellas (el rótulo «BASIC» delata el idioma).
@@ -221,7 +251,10 @@ export async function readName(card) {
     .slice(0, 12);
   const lines = await recognize(engine, chosen);
   const all = lines.map(l => l.text).join(' ');
-  return { name: pickName(lines), lang: ES_HINT.test(all) ? 'es' : EN_HINT.test(all) ? 'en' : '', foot };
+  const picked = pickName(lines);
+  const b = picked.box;
+  const box = b && { x: b.x / small.width, y: b.y / small.height, w: b.w / small.width, h: b.h / small.height };
+  return { name: picked.name, lang: ES_HINT.test(all) ? 'es' : EN_HINT.test(all) ? 'en' : '', foot, box };
 }
 
 // Número de coleccionista «057/124». Va en letra pequeña: se lee con más

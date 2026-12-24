@@ -1,7 +1,7 @@
 import * as api from './api.js';
 import { store, keyOf, sanitizeItem, GAMES, COND, STATUS } from './store.js';
 import { encodeShare, decodeShare } from './share.js';
-import { Scanner, cardFromImage, readCard, readName, readNumber, warmUp } from './scanner.js';
+import { Scanner, cardFromImage, readCard, readName, readNumber, warmUp, sigDiff } from './scanner.js';
 
 /* ---------- utilidades ---------- */
 
@@ -173,13 +173,31 @@ const scanner = new Scanner($('#video'), $('#guide'));
 const scanStatus = msg => { $('#scanStatus').textContent = msg; };
 let searchToken = 0;
 
+const SHELF = [['auto', 'Todos', '★'], ['p', 'Pokémon', 'P'], ['m', 'Magic', 'M'], ['y', 'Yu-Gi-Oh!', 'Y']];
+
+// Estante de juegos: mosaicos grandes; el elegido queda resaltado y con su nombre encima.
 function renderGameChips() {
-  chips($('#gameChips'), [['auto', 'Todos'], ['p', 'Pokémon'], ['m', 'Magic'], ['y', 'Yu-Gi-Oh!']], settings.game, g => {
-    settings.game = g;
-    store.setSettings(settings);
-    renderGameChips();
-    if ($('#q').value.trim()) runSearch($('#q').value);
-  });
+  const all = store.all();
+  const count = g => all.filter(c => g === 'auto' || c.g === g).reduce((n, c) => n + (c.qty || 1), 0);
+  const cards = n => n + (n === 1 ? ' carta' : ' cartas');
+  const cur = SHELF.find(x => x[0] === settings.game) || SHELF[0];
+  $('#shelfTitle').textContent = (cur[0] === 'auto' ? 'Todos los juegos' : cur[1]) + ' · ' + cards(count(cur[0]));
+  $('#gameChips').replaceChildren(...SHELF.map(([g, label, sym]) => h('button', {
+    type: 'button', class: 'gtile g-' + g + (g === settings.game ? ' on' : ''),
+    'aria-pressed': String(g === settings.game),
+    onclick: e => {
+      settings.game = g;
+      store.setSettings(settings);
+      renderGameChips();
+      const on = $('#gameChips .on');
+      if (on && on.scrollIntoView) on.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      auto.lastName = ''; auto.doneSig = null;
+      if ($('#q').value.trim()) runSearch($('#q').value);
+    },
+  },
+    h('span', { class: 'gsym', text: sym, 'aria-hidden': 'true' }),
+    h('span', { text: label }),
+    h('small', { text: cards(count(g)) }))));
 }
 
 // Cada juego prueba las variantes del texto por orden hasta dar resultados.
@@ -191,7 +209,21 @@ async function searchGame(g, tries, pkLang) {
   return { list: [], step: Infinity };
 }
 
-async function searchGames(tries, pkLang, onlyGame) {
+// Las búsquedas recientes se guardan unos minutos: repetir carta no vuelve a consultar.
+const searchCache = new Map();
+
+function searchGames(tries, pkLang, onlyGame) {
+  const key = [settings.game, pkLang || settings.pkLang, onlyGame || '', ...tries.map(norm)].join('|');
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.t < 5 * 60000) return hit.p;
+  const p = searchGamesNow(tries, pkLang, onlyGame);
+  searchCache.set(key, { t: Date.now(), p });
+  if (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value);
+  p.then(r => { if (r.failed.length) searchCache.delete(key); }, () => searchCache.delete(key));
+  return p;
+}
+
+async function searchGamesNow(tries, pkLang, onlyGame) {
   const games = onlyGame ? [onlyGame] : settings.game === 'auto' ? ['p', 'm', 'y'] : [settings.game];
   const settled = await Promise.allSettled(games.map(g => searchGame(g, tries, pkLang)));
   const failed = games.filter((g, i) => settled[i].status === 'rejected').map(g => GAMES[g]);
@@ -296,12 +328,17 @@ async function doScan(canvas) {
 // Decide la carta sin preguntar. Solo acepta si el nombre leído coincide con el
 // de una carta; r = { name, lang, num, total }. Devuelve { card, exact } o null.
 // exact = la edición quedó confirmada por el número de coleccionista.
-async function identify(r) {
-  const tries = queryTries(r.name);
+// lookup() solo necesita el nombre: se lanza mientras se lee el número.
+function lookup(r) {
   // Si la carta lleva rótulos de Pokémon («BASIC», «Evoluciona de…») no hace
   // falta consultar los otros juegos: la respuesta llega antes.
   const onlyGame = settings.game === 'auto' && r.lang ? 'p' : '';
-  const { list, step } = await searchGames(tries, r.lang, onlyGame);
+  return searchGames(queryTries(r.name), r.lang, onlyGame);
+}
+
+async function identify(r, found) {
+  const tries = queryTries(r.name);
+  const { list, step } = await (found || lookup(r));
   if (!list.length) return null;
   const texts = [r.name, tries[step] || r.name];
   const ranked = rank(list, texts, r.num);
@@ -325,22 +362,74 @@ async function identify(r) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const session = []; // cartas añadidas en esta sesión de escaneo: { key, card, exact }
-const auto = { running: false, pending: '', lastName: '', lastKey: '', gap: 0 };
+// pending: nombre dudoso a la espera de una segunda lectura. doneSig: huella de
+// la escena ya resuelta (no se vuelve a leer hasta doneUntil). hitSig: huella
+// cuando se añadió la última carta.
+const auto = { running: false, pending: '', lastName: '', lastKey: '', gap: 0, prevSig: null, doneSig: null, doneUntil: 0, hitSig: null, still: 0, lastRead: 0 };
 let manualBusy = false;
 let audio = null;
 let wakeLock = null;
+const MOVING = 5;  // diferencia media entre fotogramas a partir de la cual hay movimiento
+const SAME = 7;    // por debajo, la escena es la misma de antes
 
-function beep() {
+const setScan = state => { document.body.dataset.scan = state; };
+
+function beep(freq = 880) {
   if (!audio) return;
   try {
     const osc = audio.createOscillator();
     const gain = audio.createGain();
-    osc.frequency.value = 880;
+    osc.frequency.value = freq;
     gain.gain.value = 0.08;
     osc.connect(gain).connect(audio.destination);
     osc.start();
     osc.stop(audio.currentTime + 0.09);
   } catch { /* sin sonido */ }
+}
+
+// Recuadro sobre el nombre leído. box: fracciones 0..1 del marco; kind: '' | 'ok' | 'ask'.
+function showLock(box, text, kind = '') {
+  const el = $('#lock');
+  if (!box) { el.hidden = true; return; }
+  const pad = 0.012;
+  el.style.left = Math.max(0, box.x - pad) * 100 + '%';
+  el.style.top = Math.max(0, box.y - pad) * 100 + '%';
+  el.style.width = Math.min(1, box.w + pad * 2) * 100 + '%';
+  el.style.height = (box.h + pad * 2) * 100 + '%';
+  $('#lockText').textContent = text;
+  el.className = 'lock' + (kind ? ' ' + kind : '');
+  if (el.hidden) el.hidden = false;
+  else if (!kind) { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; }
+}
+
+function setGuide(kind) {
+  const g = $('#guide');
+  g.classList.remove('hit', 'ask');
+  if (kind) { void g.offsetWidth; g.classList.add(kind); }
+}
+
+// La carta reconocida sale del marco y vuela hasta el botón de la colección.
+function flyToCollection(card) {
+  if (!card.img || !document.body.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const from = $('#guide').getBoundingClientRect();
+  const to = $('#tabs [data-tab="col"] .ico').getBoundingClientRect();
+  const w = from.width * 0.5;
+  const hgt = w * 88 / 63;
+  const img = h('img', { class: 'fly', src: card.img, alt: '' });
+  img.style.cssText = `left:${from.left + (from.width - w) / 2}px;top:${from.top + (from.height - hgt) / 2}px;width:${w}px;height:${hgt}px`;
+  document.body.append(img);
+  const dx = to.left + to.width / 2 - (from.left + from.width / 2);
+  const dy = to.top + to.height / 2 - (from.top + from.height / 2);
+  img.animate([
+    { transform: 'scale(.6) rotateY(90deg)', opacity: 0 },
+    { transform: 'scale(1) rotateY(0)', opacity: 1, offset: 0.3 },
+    { transform: 'scale(1)', opacity: 1, offset: 0.55 },
+    { transform: `translate(${dx}px, ${dy}px) scale(.12)`, opacity: 0.3 },
+  ], { duration: 900, easing: 'ease-in-out' }).finished.then(() => {
+    img.remove();
+    const n = $('#colCount');
+    n.classList.remove('pop'); void n.offsetWidth; n.classList.add('pop');
+  }, () => img.remove());
 }
 
 function showLive(hit) {
@@ -351,29 +440,30 @@ function showLive(hit) {
   el.replaceChildren(
     c.img ? h('img', { src: c.img, alt: '' }) : h('div', { class: 'noimg' }),
     h('div', { class: 'live-text' },
+      h('em', { text: 'REGISTRADA · Nº ' + String(session.length).padStart(3, '0') }),
       h('strong', { text: c.name }),
       h('span', { text: sub + (hit.exact ? '' : ' · edición sin confirmar') })),
     h('span', { class: 'live-price', text: priceText(c) || '—' }));
-  el.hidden = false;
-  $('#guide').classList.add('hit');
-  setTimeout(() => $('#guide').classList.remove('hit'), 700);
+  el.className = 'live ok';
+  el.hidden = true; void el.offsetWidth; el.hidden = false; // repite la animación de entrada
 }
 
-function renderSession() {
+function renderSession(fresh) {
   $('#session').hidden = session.length === 0;
   const eur = session.reduce((s, x) => s + (x.card.eur || 0), 0);
   const usdOnly = session.reduce((s, x) => s + (x.card.eur == null && x.card.usd ? x.card.usd : 0), 0);
   $('#sessHead').replaceChildren(
     h('strong', { text: session.length + (session.length === 1 ? ' carta escaneada' : ' cartas escaneadas') }),
-    h('span', { text: 'Total aprox. ' + EUR.format(eur) + (usdOnly ? ' + ' + USD.format(usdOnly) : '') }));
-  $('#sessList').replaceChildren(...session.map(x => {
+    h('span', { class: 'total', text: EUR.format(eur) + (usdOnly ? ' + ' + USD.format(usdOnly) : '') }));
+  $('#sessList').replaceChildren(...session.map((x, i) => {
     const c = x.card;
     const sub = [c.set, c.num && '#' + c.num].filter(Boolean).join(' · ') + (x.exact ? '' : ' · edición sin confirmar');
-    return h('div', { class: 'sess-row' },
+    return h('div', { class: 'sess-row' + (fresh && i === 0 ? ' new' : '') },
       h('button', {
         class: 'sess-main', type: 'button',
         onclick: () => { const it = store.get(x.key); if (it) openSheet(it, 'edit'); },
       },
+        h('span', { class: 'sess-n', text: String(session.length - i).padStart(3, '0') }),
         c.img ? h('img', { src: c.img, alt: '', loading: 'lazy' }) : h('div', { class: 'noimg' }),
         h('span', { class: 'sess-text' }, h('strong', { text: c.name }), h('span', { text: sub })),
         h('span', { class: 'price', text: priceText(c) || '—' })),
@@ -393,77 +483,129 @@ function undoScan(x) {
   session.splice(session.indexOf(x), 1);
   renderSession();
   updateCount();
+  renderGameChips();
 }
 
 function addScanned(hit) {
   const ok = store.add({ ...hit.card, brief: undefined, qty: 1, cond: 'Near Mint', st: 0 });
   if (!ok) { scanStatus('No se pudo guardar (almacenamiento lleno o bloqueado).'); return; }
   session.unshift({ key: keyOf(hit.card), card: hit.card, exact: hit.exact });
-  renderSession();
+  renderSession(true);
   updateCount();
+  renderGameChips();
   showLive(hit);
+  setGuide('hit');
+  flyToCollection(hit.card);
   beep();
+  setTimeout(() => beep(1320), 90);
   scanStatus('Añadida: ' + hit.card.name + '. Pasa la siguiente carta.');
 }
 
-// Una pasada: leer el nombre, exigir dos lecturas iguales seguidas, identificar y añadir.
-async function autoTick() {
+// La escena de esta huella queda resuelta durante ms milisegundos.
+function settle(sig, ms) { auto.doneSig = sig; auto.doneUntil = performance.now() + ms; }
+
+// Una lectura. Si nombre y número cuadran con una carta, se añade a la primera;
+// lo dudoso (sin resultados o sin edición confirmada) exige una segunda lectura igual.
+async function autoTick(sig) {
+  setScan('read');
   const canvas = scanner.capture();
   const r = await readName(canvas);
   if (!scanner.active || !settings.auto) return;
   if (!r.name) {
-    // Varias pasadas sin texto = han retirado la carta: la siguiente puede ser otra copia de la misma.
-    if (++auto.gap >= 3) { auto.pending = ''; auto.lastName = ''; auto.lastKey = ''; showLive(null); }
+    // Sin texto = han retirado la carta: la siguiente puede ser otra copia de la misma.
+    const gone = !auto.hitSig || sigDiff(sig, auto.hitSig) > SAME * 2;
+    if (++auto.gap >= (gone ? 1 : 3)) {
+      auto.pending = ''; auto.lastName = ''; auto.lastKey = '';
+      showLive(null); showLock(null); setGuide('');
+    }
+    settle(sig, 1200);
+    setScan('idle');
     return;
   }
   auto.gap = 0;
   const name = norm(r.name);
-  if (name !== auto.pending) { auto.pending = name; return; }
-  if (name === auto.lastName) return; // la misma carta sigue bajo la cámara
-  auto.lastName = name;
+  if (name === auto.lastName) { settle(sig, 3000); return; } // la misma carta sigue bajo la cámara
+  showLock(r.box, r.name);
   showSeen(canvas);
   scanStatus('Identificando «' + r.name + '»…');
+  const found = lookup(r);
+  found.catch(() => {});
   const numInfo = await readNumber(canvas, r.foot);
-  const hit = await identify({ ...r, ...numInfo });
+  const hit = await identify({ ...r, ...numInfo }, found).catch(() => null);
+  if (!scanner.active || !settings.auto) return;
   if (!hit || !hit.exact) {
+    if (name !== auto.pending) { auto.pending = name; return; } // se confirma con otra lectura
+    auto.lastName = name;
+    auto.hitSig = sig;
+    settle(sig, 3000);
     // Sin edición confirmada no se añade a ciegas: se enseñan las candidatas.
     $('#q').value = r.name;
     await runSearch(r.name, numInfo.num, r.lang);
     if ($('#results').children.length) {
-      scanStatus('He leído «' + r.name + '» pero no he podido confirmar la edición. Toca tu carta en la lista, o acércala para que se lea el número.');
-      beep();
+      scanStatus('«' + r.name + '»: no leo el número. Toca tu edición abajo o acerca la carta.');
+      showLock(r.box, '¿Qué edición?', 'ask');
+      setGuide('ask');
+      setScan('ask');
+      beep(520);
+      $('#results').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else {
+      showLock(null);
     }
     return;
   }
+  auto.pending = '';
+  auto.lastName = name;
+  auto.hitSig = sig;
+  settle(sig, 3000);
   const key = keyOf(hit.card);
+  showLock(r.box, hit.card.name, 'ok');
+  setScan('hit');
   if (key === auto.lastKey) { scanStatus('Añadida: ' + hit.card.name + '. Pasa la siguiente carta.'); return; }
   auto.lastKey = key;
+  $('#results').replaceChildren();
   addScanned(hit);
 }
 
+// Se mira una huella diminuta de la imagen varias veces por segundo y solo se
+// lee cuando se queda quieta y no es la escena ya resuelta. Con el móvil en la
+// mano nunca está quieta del todo: entonces se lee igualmente cada medio segundo.
 async function autoLoop() {
   if (auto.running) return;
   auto.running = true;
   while (scanner.active && settings.auto) {
-    if (sheet.open || manualBusy || document.hidden) { await sleep(400); continue; }
+    if (sheet.open || manualBusy || document.hidden) { await sleep(300); continue; }
+    const sig = scanner.signature();
+    if (!sig) { await sleep(150); continue; }
+    auto.still = sigDiff(sig, auto.prevSig) > MOVING ? 0 : auto.still + 1;
+    auto.prevSig = sig;
+    const now = performance.now();
+    const ready = auto.still >= 2 || now - auto.lastRead > 500;
+    const solved = auto.doneSig && now < auto.doneUntil && sigDiff(sig, auto.doneSig) < SAME;
+    if (!ready || solved) { await sleep(90); continue; }
     try {
-      await autoTick();
+      await autoTick(sig);
     } catch (e) {
       scanStatus('El lector ha fallado: ' + e.message);
       await sleep(2000);
     }
-    await sleep(200);
+    auto.lastRead = performance.now();
+    auto.prevSig = null; // tras una lectura la imagen anterior ya es vieja
+    auto.still = 1;
+    await sleep(40);
   }
   auto.running = false;
+  setScan('idle');
 }
 
 async function startAuto() {
   if (!scanner.active || !settings.auto) return;
   scanStatus('Preparando el lector (la primera vez descarga unos 13 MB)…');
+  setScan('read');
   try {
     await warmUp();
   } catch (e) {
     scanStatus('No se pudo cargar el lector: ' + e.message);
+    setScan('idle');
     return;
   }
   scanStatus('Escaneo automático activo: pasa las cartas por el marco.');
@@ -475,6 +617,9 @@ function stopCamera() {
   $('#camStart').hidden = false;
   $('#scanBtn').disabled = true;
   showLive(null);
+  showLock(null);
+  setGuide('');
+  setScan('idle');
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 }
 
@@ -491,7 +636,7 @@ function initScan() {
     settings.auto = e.target.checked;
     store.setSettings(settings);
     if (settings.auto) startAuto();
-    else { showLive(null); scanStatus(''); }
+    else { showLive(null); showLock(null); setGuide(''); setScan('idle'); scanStatus(''); }
   });
 
   $('#camStart').addEventListener('click', async () => {
@@ -537,6 +682,7 @@ let colFilter = 'all';
 function updateCount() {
   const n = store.all().reduce((s, it) => s + it.qty, 0);
   $('#colCount').textContent = n ? String(n) : '';
+  renderGameChips();
 }
 
 function renderCollection() {

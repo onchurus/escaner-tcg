@@ -3,50 +3,64 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f1115">
+<meta name="theme-color" content="#1b1d22">
 <title>Escáner TCG</title>
 <!-- Versión: al publicar cambios, sube este número en las 6 apariciones de "?v=" y en #ver.
      Así el navegador descarga los archivos nuevos en vez de usar los guardados. -->
-<link rel="stylesheet" href="css/styles.css?v=5">
+<link rel="stylesheet" href="css/styles.css?v=6">
 <script type="importmap">
 { "imports": {
-  "./js/app.js": "./js/app.js?v=5",
-  "./js/api.js": "./js/api.js?v=5",
-  "./js/store.js": "./js/store.js?v=5",
-  "./js/share.js": "./js/share.js?v=5",
-  "./js/scanner.js": "./js/scanner.js?v=5"
+  "./js/app.js": "./js/app.js?v=6",
+  "./js/api.js": "./js/api.js?v=6",
+  "./js/store.js": "./js/store.js?v=6",
+  "./js/share.js": "./js/share.js?v=6",
+  "./js/scanner.js": "./js/scanner.js?v=6"
 } }
 </script>
 </head>
-<body>
+<body data-scan="idle">
 <header class="top">
+  <span class="lens" aria-hidden="true"></span>
+  <span class="leds" aria-hidden="true"><i></i><i></i><i></i></span>
   <h1>Escáner TCG</h1>
   <p id="topNote" class="top-note"></p>
-  <span id="ver" class="ver">v5</span>
+  <span id="ver" class="ver">v6</span>
 </header>
 
 <main>
   <!-- Escanear -->
   <section id="view-scan" class="view" hidden>
-    <div class="chips" id="gameChips" role="group" aria-label="Juego"></div>
+    <p class="shelf-title" id="shelfTitle"></p>
+    <div class="shelf" id="gameChips" role="group" aria-label="Juego"></div>
 
-    <div class="camera" id="camera">
-      <video id="video" playsinline muted></video>
-      <div class="guide" id="guide"><span>Encaja la carta en el marco</span></div>
-      <div class="live" id="live" hidden></div>
-      <button class="btn primary cam-start" id="camStart" type="button">Activar cámara</button>
-    </div>
+    <div class="dex">
+      <div class="camera" id="camera">
+        <video id="video" playsinline muted></video>
+        <div class="guide" id="guide">
+          <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
+          <div class="laser"></div>
+          <div class="lock" id="lock" hidden><span id="lockText"></span></div>
+          <span class="hint">Encaja la carta en el marco</span>
+        </div>
+        <div class="live" id="live" hidden></div>
+        <button class="btn primary cam-start" id="camStart" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          Activar cámara
+        </button>
+      </div>
 
-    <label class="check"><input id="autoScan" type="checkbox"> Escaneo automático: añade cada carta sin pulsar nada</label>
+      <div class="lcd">
+        <canvas id="seen" class="seen" hidden aria-label="Lo que ha visto el lector"></canvas>
+        <p id="scanStatus" class="status" role="status" aria-live="polite"></p>
+      </div>
 
-    <div class="row">
-      <button class="btn grow" id="scanBtn" type="button" disabled>Escanear y elegir a mano</button>
-      <label class="btn">Subir foto<input id="fileInput" type="file" accept="image/*" hidden></label>
-    </div>
-
-    <div class="seen-row">
-      <canvas id="seen" class="seen" hidden aria-label="Lo que ha visto el lector"></canvas>
-      <p id="scanStatus" class="status" role="status" aria-live="polite"></p>
+      <div class="controls">
+        <label class="switch" title="Añade cada carta sin pulsar nada">
+          <input id="autoScan" type="checkbox"><span class="track"></span>Auto
+        </label>
+        <button class="btn shot" id="scanBtn" type="button" disabled title="Lee la carta y te deja elegir la edición">Capturar</button>
+        <label class="btn">Foto<input id="fileInput" type="file" accept="image/*" hidden></label>
+      </div>
     </div>
 
     <div id="session" hidden>
@@ -115,9 +129,9 @@
 </main>
 
 <nav class="tabs" id="tabs" aria-label="Secciones">
-  <button type="button" data-tab="scan">Escanear</button>
-  <button type="button" data-tab="col">Colección <span id="colCount" class="count"></span></button>
-  <button type="button" data-tab="share">Compartir</button>
+  <button type="button" data-tab="scan"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><path d="M4 12h16"/></svg></span><span>Escanear</span></button>
+  <button type="button" data-tab="col"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="11" height="15" rx="2"/><path d="M19 7v12a2 2 0 0 1-2 2H9"/></svg></span><span>Colección <span id="colCount" class="count"></span></span></button>
+  <button type="button" data-tab="share"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="17" cy="6" r="2.5"/><circle cx="17" cy="18" r="2.5"/><path d="M8.2 10.9l6.6-3.7M8.2 13.1l6.6 3.7"/></svg></span><span>Compartir</span></button>
 </nav>
 
 <dialog id="sheet" aria-label="Carta"></dialog>
